@@ -21,10 +21,10 @@
 //+------------------------------------------------------------------+
 #property copyright   "Trading-signals67"
 #property link        "https://github.com/maung5678/Trading-signals67"
-#property version     "2.01"
-#property description "Supertrend TP/SL EA v2.01 (ไฟล์เดียว): ป้าย BUY/SELL บนกราฟ พร้อมเปิดออเดอร์ SL และ TP1–TP3"
+#property version     "2.02"
+#property description "Supertrend TP/SL EA v2.02 (ไฟล์เดียว): ป้าย BUY/SELL บนกราฟ พร้อมเปิดออเดอร์ SL และ TP1–TP3"
 
-#define EA_VERSION "2.01"
+#define EA_VERSION "2.02"
 
 //+------------------------------------------------------------------+
 //| Minimal trade class (no #include, so the EA compiles even when   |
@@ -196,6 +196,7 @@ input bool               InpEaPush         = true;               // ส่งแ
 input bool               InpEaPopup        = false;              // แสดง Alert popup บนคอม
 input bool               InpShowIndicator  = true;               // แสดงสัญญาณและเส้นบนกราฟ (ตาม TF ที่กราฟเปิด)
 input bool               InpShowPanel      = true;               // แสดงแผงสถานะ EA
+input ENUM_DASH_MODE     InpPanelMode      = DASH_COMPACT;       // ขนาดแผงสถานะ (ย่อ = เฉพาะที่ใช้บ่อย)
 input bool               InpShowSentLevels = true;               // แสดงราคา SL/TP ที่ส่งจริง (ตัวเล็ก)
 input ENUM_LOG_LEVEL     InpLogLevel       = LOG_NORMAL;         // ระดับ log (แท็บ Experts) ละเอียด = ใช้ส่งให้ตรวจ
 
@@ -216,7 +217,7 @@ input bool              InpShowLevels        = true;  // แสดงเส้�
 input bool              InpShowBoxes         = true;  // แสดงโซนกำไร / ขาดทุน
 input bool              InpShowTpMarks       = true;  // ติดป้าย ✓ เมื่อถึง TP / ✗ เมื่อโดน SL
 input bool              InpShowPriceLabels   = true;  // แสดงป้ายราคา
-input int               InpPriceLabelOffset  = 15;    // ระยะป้ายราคา (แท่ง)
+input int               InpPriceLabelOffset  = 3;     // ระยะป้ายราคาหลังแท่งล่าสุด (แท่ง)
 input int               InpMaxBars           = 5000;  // จำนวนแท่งย้อนหลังที่คำนวณ
 input int               InpObjectBars        = 1500;  // วาดป้ายย้อนหลังกี่แท่ง
 input group "แดชบอร์ด"
@@ -300,6 +301,7 @@ input color             InpChannelColor      = C'91,156,246';  // กรอบ�
 
 //--- Globals (the signal engines are declared after the class)
 CTradeLite      g_trade;
+long            g_prevChartShift = -1;
 ENUM_TIMEFRAMES g_tf = PERIOD_M15;
 ulong           g_magic = 0;
 bool            g_netting = false;
@@ -1397,11 +1399,11 @@ void DrawTradeObjects(const int ratesTotal, const datetime &time[])
    for(int k = 0; k < 5; k++)
      {
       if(InpShowLevels)
-         ObjLine(g_prefix + names[k], t1, lv[k], tEnd, lv[k], cl[k], STYLE_DASH, (k == 0 || k == 4) ? 2 : 1, false);
+         ObjLine(g_prefix + names[k], t1, lv[k], tEnd, lv[k], cl[k], (k == 0 || k == 4) ? STYLE_SOLID : STYLE_DASH, (k == 0 || k == 4) ? 2 : 1, false);
       else
          ObjDelete(g_prefix + names[k]);
       if(InpShowPriceLabels)
-         ObjText(g_prefix + names[5 + k], tEnd, lv[k], "  " + title[k] + "  " + Fmt(lv[k]), cl[k], 8, ANCHOR_LEFT);
+         ObjText(g_prefix + names[5 + k], tEnd, lv[k], " " + title[k] + " " + Fmt(lv[k]), cl[k], 9, ANCHOR_LEFT);
       else
          ObjDelete(g_prefix + names[5 + k]);
      }
@@ -2794,11 +2796,12 @@ double OpenLots(const int side)
 
 void DrawPanel()
   {
-   if(!InpShowPanel)
+   if(!InpShowPanel || InpPanelMode == DASH_HIDDEN)
      {
       ObjectsDeleteAll(0, g_prefix + "Dpanel_");
       return;
      }
+   bool full = InpPanelMode == DASH_FULL;
    color fg = ChartFg();
    color head = C'91,156,246';
    color up = C'8,153,129', down = C'242,54,69';
@@ -2810,20 +2813,38 @@ void DrawPanel()
    TCell(_Symbol, head);
    TCell("EA เทรดที่ TF", fg, "EA เข้าออเดอร์ตามแท่งของ TF นี้ ไม่ว่ากราฟจะเปิด TF ไหน");
    TCell(TfName(g_tf), head);
-   TCell("กราฟแสดง TF", fg, "ป้ายและสถิติบนกราฟเป็นของ TF ที่กราฟเปิดอยู่ สลับดูได้ EA ยังเทรด TF เดิม");
-   TCell(TfName(PERIOD_CURRENT) + ((ENUM_TIMEFRAMES)_Period == g_tf ? " (ป้ายตรงกับที่ EA เข้า)" : " (ดูอย่างเดียว)"), fg);
+   if(full)
+     {
+      TCell("กราฟแสดง TF", fg, "ป้ายและสถิติบนกราฟเป็นของ TF ที่กราฟเปิดอยู่ สลับดูได้ EA ยังเทรด TF เดิม");
+      TCell(TfName(PERIOD_CURRENT) + ((ENUM_TIMEFRAMES)_Period == g_tf ? " (ป้ายตรงกับที่ EA เข้า)" : " (ดูอย่างเดียว)"), fg);
+     }
    TCell("เปิดเทรด", fg, "ปิด = EA แสดงสัญญาณและแจ้งเตือนอย่างเดียว ไม่ส่งคำสั่ง");
    TCell(InpEnableTrading ? "ใช่" : "ไม่ (ดูอย่างเดียว)", InpEnableTrading ? up : down);
    TCell("เทรนด์", fg);
    TCell(DirText(g_lastDir), g_lastDir < 0 ? up : g_lastDir > 0 ? down : fg);
+   //--- Last signal on this chart's timeframe, with its levels
+   if(g_eng.recCount > 0 && g_eng.entry != EMPTY_VALUE)
+     {
+      int side = g_eng.recs[g_eng.recCount - 1].side;
+      string state = g_eng.tDir != 0 ? "ยังวิ่งอยู่" : "จบแล้ว";
+      TCell("ป้ายล่าสุด " + TfName(PERIOD_CURRENT), fg, "ป้ายล่าสุดบนกราฟนี้ ราคาตามเส้นบนกราฟ (ก่อนปรับสเปรด)");
+      TCell(StringFormat("%s %s · Entry %s (%s)", side > 0 ? "BUY" : "SELL",
+                         TimeToString(g_eng.recs[g_eng.recCount - 1].time, TIME_DATE | TIME_MINUTES), Fmt(g_eng.entry), state),
+            side > 0 ? up : down);
+      TCell("SL / TP1 / TP2 / TP3", fg);
+      TCell(StringFormat("%s / %s / %s / %s", Fmt(g_eng.sl), Fmt(g_eng.tp1), Fmt(g_eng.tp2), Fmt(g_eng.tp3)), fg);
+     }
    TCell("ออเดอร์ของ EA", fg, "ไม่นับออเดอร์ที่เปิดเองด้วยมือ (แยกด้วย Magic number)");
    TCell(StringFormat("BUY %d (%.2f) · SELL %d (%.2f)", CountPositions(1), OpenLots(1), CountPositions(-1), OpenLots(-1)), fg);
-   TCell("ล็อต", fg);
-   TCell(LotText(), fg);
-   TCell("บัญชี", fg, "Hedging: แยกออเดอร์ตาม TP · Netting: ออเดอร์เดียว EA ปิดบางส่วนที่ TP1/TP2");
-   TCell(g_netting ? "Netting" : "Hedging", fg);
-   TCell("Magic", fg);
-   TCell(IntegerToString((long)g_magic), fg);
+   if(full)
+     {
+      TCell("ล็อต", fg);
+      TCell(LotText(), fg);
+      TCell("บัญชี", fg, "Hedging: แยกออเดอร์ตาม TP · Netting: ออเดอร์เดียว EA ปิดบางส่วนที่ TP1/TP2");
+      TCell(g_netting ? "Netting" : "Hedging", fg);
+      TCell("Magic", fg);
+      TCell(IntegerToString((long)g_magic), fg);
+     }
    TCell("ตัวกรอง EA", fg, "ตัวกรองที่กำลังหยุดการเข้าออเดอร์ใหม่ (ถ้าเปิดใช้)");
    TCell(g_filterState, g_filterState == "ปกติ" ? up : down);
    TCell("ล่าสุด", fg);
@@ -2932,7 +2953,7 @@ void DrawSentLevels()
    datetime t0 = iTime(_Symbol, PERIOD_CURRENT, 0);
    if(t0 == 0)
       return;
-   datetime tx = (datetime)((long)t0 + (long)PeriodSeconds() * (InpPriceLabelOffset + 14));
+   datetime tx = (datetime)((long)t0 + (long)PeriodSeconds() * (InpPriceLabelOffset + 9));
    color clr = Blend(ChartFg(), ChartBg(), 0.45);
    int n = 0;
    for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -3103,6 +3124,12 @@ int OnInit()
    g_tf = InpTradeTf == PERIOD_CURRENT ? (ENUM_TIMEFRAMES)_Period : InpTradeTf;
    g_magic = InpMagic > 0 ? InpMagic : AutoMagic();
    g_prefix = "STEA" + IntegerToString((long)g_magic) + "_";
+   //--- Free space right of the last candle for the Entry/SL/TP price labels.
+   if(InpShowIndicator && (InpShowPriceLabels || InpShowLevels))
+     {
+      g_prevChartShift = ChartGetInteger(0, CHART_SHIFT);
+      ChartSetInteger(0, CHART_SHIFT, true);
+     }
    g_trade.SetExpertMagicNumber(g_magic);
    g_trade.SetDeviationInPoints((ulong)MathMax(0, InpSlippagePts));
    g_trade.SetTypeFillingBySymbol(_Symbol);
@@ -3135,6 +3162,8 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    EventKillTimer();
+   if(g_prevChartShift == 0 && reason == REASON_REMOVE)
+      ChartSetInteger(0, CHART_SHIFT, false);
    ObjectsDeleteAll(0, g_prefix);
    Comment("");
    ChartRedraw();
