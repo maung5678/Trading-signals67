@@ -21,12 +21,117 @@
 //+------------------------------------------------------------------+
 #property copyright   "Trading-signals67"
 #property link        "https://github.com/maung5678/Trading-signals67"
-#property version     "2.00"
-#property description "Supertrend TP/SL EA v2.00 (ไฟล์เดียว): ป้าย BUY/SELL บนกราฟ พร้อมเปิดออเดอร์ SL และ TP1–TP3"
+#property version     "2.01"
+#property description "Supertrend TP/SL EA v2.01 (ไฟล์เดียว): ป้าย BUY/SELL บนกราฟ พร้อมเปิดออเดอร์ SL และ TP1–TP3"
 
-#include <Trade/Trade.mqh>
+#define EA_VERSION "2.01"
 
-#define EA_VERSION "2.00"
+//+------------------------------------------------------------------+
+//| Minimal trade class (no #include, so the EA compiles even when   |
+//| the MT5 standard library is missing). Same method names as the   |
+//| standard CTrade for the calls this EA uses.                      |
+//+------------------------------------------------------------------+
+class CTradeLite
+  {
+private:
+   ulong                   m_magic;
+   ulong                   m_deviation;
+   ENUM_ORDER_TYPE_FILLING m_filling;
+   MqlTradeResult          m_result;
+
+   bool              Send(MqlTradeRequest &req)
+     {
+      ZeroMemory(m_result);
+      req.magic = m_magic;
+      req.deviation = m_deviation;
+      if(req.action == TRADE_ACTION_DEAL)
+         req.type_filling = m_filling;
+      ResetLastError();
+      bool sent = OrderSend(req, m_result);
+      if(!sent && m_result.retcode == 0)
+         m_result.retcode = TRADE_RETCODE_ERROR;
+      return sent && (m_result.retcode == TRADE_RETCODE_DONE || m_result.retcode == TRADE_RETCODE_DONE_PARTIAL
+                      || m_result.retcode == TRADE_RETCODE_PLACED);
+     }
+
+   bool              Market(const ENUM_ORDER_TYPE type, const double volume, const string symbol, const double price,
+                            const double sl, const double tp, const string comment, const ulong position)
+     {
+      MqlTradeRequest req;
+      ZeroMemory(req);
+      req.action = TRADE_ACTION_DEAL;
+      req.symbol = symbol;
+      req.volume = volume;
+      req.type = type;
+      req.price = price > 0.0 ? price : SymbolInfoDouble(symbol, type == ORDER_TYPE_BUY ? SYMBOL_ASK : SYMBOL_BID);
+      req.sl = sl;
+      req.tp = tp;
+      req.comment = comment;
+      req.position = position;
+      return Send(req);
+     }
+
+   bool              CloseVolume(const ulong ticket, const double volume)
+     {
+      if(!PositionSelectByTicket(ticket))
+        {
+         ZeroMemory(m_result);
+         m_result.retcode = TRADE_RETCODE_INVALID;
+         return false;
+        }
+      string symbol = PositionGetString(POSITION_SYMBOL);
+      bool isBuy = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+      double vol = volume > 0.0 ? volume : PositionGetDouble(POSITION_VOLUME);
+      return Market(isBuy ? ORDER_TYPE_SELL : ORDER_TYPE_BUY, vol, symbol, 0.0, 0.0, 0.0, "", ticket);
+     }
+
+public:
+                     CTradeLite(void) : m_magic(0), m_deviation(30), m_filling(ORDER_FILLING_FOK) { ZeroMemory(m_result); }
+   void              SetExpertMagicNumber(const ulong magic) { m_magic = magic; }
+   void              SetDeviationInPoints(const ulong points) { m_deviation = points; }
+   // Same rule as the standard library: FOK if allowed, else IOC, else RETURN.
+   bool              SetTypeFillingBySymbol(const string symbol)
+     {
+      long modes = SymbolInfoInteger(symbol, SYMBOL_FILLING_MODE);
+      if((modes & SYMBOL_FILLING_FOK) == SYMBOL_FILLING_FOK)
+         m_filling = ORDER_FILLING_FOK;
+      else
+         if((modes & SYMBOL_FILLING_IOC) == SYMBOL_FILLING_IOC)
+            m_filling = ORDER_FILLING_IOC;
+         else
+            m_filling = ORDER_FILLING_RETURN;
+      return true;
+     }
+   bool              Buy(const double volume, const string symbol, const double price, const double sl, const double tp, const string comment)
+     { return Market(ORDER_TYPE_BUY, volume, symbol, price, sl, tp, comment, 0); }
+   bool              Sell(const double volume, const string symbol, const double price, const double sl, const double tp, const string comment)
+     { return Market(ORDER_TYPE_SELL, volume, symbol, price, sl, tp, comment, 0); }
+   bool              PositionClose(const ulong ticket) { return CloseVolume(ticket, 0.0); }
+   bool              PositionClosePartial(const ulong ticket, const double volume) { return CloseVolume(ticket, volume); }
+   bool              PositionModify(const ulong ticket, const double sl, const double tp)
+     {
+      if(!PositionSelectByTicket(ticket))
+        {
+         ZeroMemory(m_result);
+         m_result.retcode = TRADE_RETCODE_INVALID;
+         return false;
+        }
+      MqlTradeRequest req;
+      ZeroMemory(req);
+      req.action = TRADE_ACTION_SLTP;
+      req.symbol = PositionGetString(POSITION_SYMBOL);
+      req.position = ticket;
+      req.sl = sl;
+      req.tp = tp;
+      return Send(req);
+     }
+   uint              ResultRetcode(void)            { return m_result.retcode; }
+   string            ResultRetcodeDescription(void) { return m_result.comment; }
+   ulong             ResultDeal(void)               { return m_result.deal; }
+   ulong             ResultOrder(void)              { return m_result.order; }
+   double            ResultVolume(void)             { return m_result.volume; }
+   double            ResultPrice(void)              { return m_result.price; }
+  };
 
 enum ENUM_LOT_MODE
   {
@@ -194,7 +299,7 @@ input color             InpResistanceColor   = C'242,54,69';   // เส้น�
 input color             InpChannelColor      = C'91,156,246';  // กรอบราคา
 
 //--- Globals (the signal engines are declared after the class)
-CTrade          g_trade;
+CTradeLite      g_trade;
 ENUM_TIMEFRAMES g_tf = PERIOD_M15;
 ulong           g_magic = 0;
 bool            g_netting = false;
@@ -2999,7 +3104,7 @@ int OnInit()
    g_magic = InpMagic > 0 ? InpMagic : AutoMagic();
    g_prefix = "STEA" + IntegerToString((long)g_magic) + "_";
    g_trade.SetExpertMagicNumber(g_magic);
-   g_trade.SetDeviationInPoints(InpSlippagePts);
+   g_trade.SetDeviationInPoints((ulong)MathMax(0, InpSlippagePts));
    g_trade.SetTypeFillingBySymbol(_Symbol);
    g_netting = (ENUM_ACCOUNT_MARGIN_MODE)AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING;
    if(InpHtfFilterTf != PERIOD_CURRENT && PeriodSeconds(InpHtfFilterTf) <= PeriodSeconds(g_tf))
