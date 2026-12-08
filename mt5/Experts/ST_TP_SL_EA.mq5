@@ -1,44 +1,32 @@
 ﻿//+------------------------------------------------------------------+
 //|                                                  ST_TP_SL_EA.mq5 |
-//|  Expert Advisor for the Supertrend TP/SL indicator.              |
+//|  Supertrend TP/SL Expert Advisor: one file, no indicator needed. |
+//|  MT5 port of indicators/ST_with_TP_SL.pine (TradingView).        |
 //|                                                                  |
-//|  The indicator (Indicators/ST_TP_SL.mq5) is embedded as a        |
-//|  resource. One hidden instance runs on the trade timeframe and   |
-//|  gives the signals; a second instance on the chart timeframe     |
-//|  only draws (so any timeframe can be viewed while the EA keeps   |
-//|  trading its own). Same code, so the labels on a chart of the    |
-//|  trade timeframe are exactly where the EA trades.                |
+//|  - Signal engine (class CEngine): Supertrend flip on a closed    |
+//|    candle, ATR SL, TP1-TP3, optional ADX / higher-timeframe /    |
+//|    EMA 200 filters, breakout and re-entry signals.               |
+//|  - Two engines: one on the trade timeframe (orders), one on the  |
+//|    chart timeframe (labels, lines, statistics), so any timeframe |
+//|    can be viewed while the EA keeps trading its own. On a chart  |
+//|    of the trade timeframe the labels are exactly where it trades.|
+//|  - Orders: Entry/SL/TP of the signal candle, adjusted by the     |
+//|    live spread (SL further away, TPs closer). Hedging: one       |
+//|    position per TP. Netting: one position, the EA closes the     |
+//|    TP1/TP2 parts.                                                |
+//|  - Everything is drawn with chart objects (an EA cannot draw     |
+//|    indicator plots), dashboards included.                        |
 //|                                                                  |
-//|  Order levels: Entry/SL/TP of the signal candle close (same as   |
-//|  the chart), then adjusted by the live spread: SL moved away     |
-//|  from the entry by the spread, every TP moved closer by it.      |
-//|                                                                  |
-//|  Hedging account: one position per TP (TP1, TP2, TP3) with the   |
-//|  same SL, closed by the broker. Netting account: one position    |
-//|  with the furthest TP; the EA closes the TP1/TP2 parts.          |
-//|                                                                  |
-//|  Install: copy Indicators/ST_TP_SL.mq5 to MQL5\Indicators and    |
-//|  this file to MQL5\Experts, compile the indicator, then the EA.  |
+//|  CEngine.Step() is mirrored in mt5/tools/verify_engine_math.py.  |
 //+------------------------------------------------------------------+
 #property copyright   "Trading-signals67"
 #property link        "https://github.com/maung5678/Trading-signals67"
-#property version     "1.11"
-#property description "Supertrend TP/SL EA v1.11: เปิดออเดอร์ตามป้าย BUY/SELL ของอินดิเคเตอร์ พร้อม SL และ TP1–TP3"
+#property version     "2.00"
+#property description "Supertrend TP/SL EA v2.00 (ไฟล์เดียว): ป้าย BUY/SELL บนกราฟ พร้อมเปิดออเดอร์ SL และ TP1–TP3"
 
-#resource "\\Indicators\\ST_TP_SL.ex5"
 #include <Trade/Trade.mqh>
 
-#define EA_VERSION "1.11"
-#define IND_PATH   "::Indicators\\ST_TP_SL.ex5"
-//--- Indicator buffer numbers
-#define BUF_ST    3
-#define BUF_SIG   13
-#define BUF_ENTRY 14
-#define BUF_SL    15
-#define BUF_TP1   16
-#define BUF_TP2   17
-#define BUF_TP3   18
-#define BUF_DIR   19
+#define EA_VERSION "2.00"
 
 enum ENUM_LOT_MODE
   {
@@ -87,6 +75,7 @@ enum ENUM_LOG_LEVEL
 //--- Main settings
 input group "ตั้งค่าหลัก"
 input ENUM_TIMEFRAMES    InpTradeTf        = PERIOD_M15;         // TF ที่ใช้เทรด (ไม่ขึ้นกับ TF ของกราฟ)
+input bool               InpEnableTrading  = true;               // เปิดเทรด (ปิด = แสดงสัญญาณ/แจ้งเตือนอย่างเดียว)
 input ENUM_LOT_MODE      InpLotMode        = LOT_RISK_PERCENT;   // วิธีคิดล็อต
 input double             InpRiskPercent    = 1.0;                // เสี่ยง % ต่อเทรด (โหมดตามเงินทุน)
 input double             InpFixedLots      = 0.03;               // ล็อตรวม (โหมดล็อตคงที่)
@@ -100,12 +89,12 @@ input int                InpSlippagePts    = 30;                 // Slippage ส
 input int                InpMaxDelayPct    = 50;                 // เข้าได้ภายในกี่ % ของแท่งหลังสัญญาณปิด
 input bool               InpEaPush         = true;               // ส่งแจ้งเตือนเข้าแอป MT5 มือถือ
 input bool               InpEaPopup        = false;              // แสดง Alert popup บนคอม
-input bool               InpShowIndicator  = true;               // แสดงอินดิเคเตอร์บนกราฟ (ตาม TF ที่กราฟเปิด)
+input bool               InpShowIndicator  = true;               // แสดงสัญญาณและเส้นบนกราฟ (ตาม TF ที่กราฟเปิด)
 input bool               InpShowPanel      = true;               // แสดงแผงสถานะ EA
 input bool               InpShowSentLevels = true;               // แสดงราคา SL/TP ที่ส่งจริง (ตัวเล็ก)
 input ENUM_LOG_LEVEL     InpLogLevel       = LOG_NORMAL;         // ระดับ log (แท็บ Experts) ละเอียด = ใช้ส่งให้ตรวจ
 
-//--- Indicator settings (passed to the embedded indicator)
+//--- Signal
 input group "สัญญาณ"
 input double            InpFactor            = 2.5;   // Factor (ตัวคูณ Supertrend)
 input int               InpAtrPeriod         = 14;    // ATR (จำนวนแท่ง)
@@ -117,8 +106,7 @@ input double            InpTp3R              = 3.0;   // TP3 (R)
 input group "การแสดงผลบนกราฟ"
 input bool              InpShowSignals       = true;  // แสดงป้าย BUY / SELL
 input bool              InpShowTrendLine     = true;  // แสดงเส้น Supertrend
-input bool              InpShowFill          = true;  // ระบายสีพื้นที่เทรนด์
-input bool              InpShowCandleColors  = true;  // ระบายสีแท่งเทียนตามเทรนด์
+input int               InpLineBars          = 500;   // วาดเส้น Supertrend ย้อนหลังกี่แท่ง
 input bool              InpShowLevels        = true;  // แสดงเส้น Entry, TP1–TP3, SL
 input bool              InpShowBoxes         = true;  // แสดงโซนกำไร / ขาดทุน
 input bool              InpShowTpMarks       = true;  // ติดป้าย ✓ เมื่อถึง TP / ✗ เมื่อโดน SL
@@ -127,7 +115,7 @@ input int               InpPriceLabelOffset  = 15;    // ระยะป้า�
 input int               InpMaxBars           = 5000;  // จำนวนแท่งย้อนหลังที่คำนวณ
 input int               InpObjectBars        = 1500;  // วาดป้ายย้อนหลังกี่แท่ง
 input group "แดชบอร์ด"
-input bool              InpHideAllDashboards = false;              // ซ่อนแดชบอร์ดทั้งหมด
+input bool              InpHideAllDashboards = false;              // ซ่อนแดชบอร์ดทั้งหมด (ยกเว้นแผง EA)
 input ENUM_DASH_MODE    InpStatsMode         = DASH_COMPACT;       // สถิติชนะ/แพ้ (TF ของกราฟ)
 input ENUM_STATS_PERIOD InpStatsPeriod       = STATS_ALL;          // ช่วงเวลาของสถิติ
 input ENUM_BASE_CORNER  InpStatsCorner       = CORNER_RIGHT_UPPER; // ตำแหน่งสถิติ
@@ -165,7 +153,7 @@ input bool              InpUseNewsFilter     = false;         // หยุดเ
 input int               InpNewsMinutesBefore = 30;            // หยุดก่อนข่าว (นาที)
 input int               InpNewsMinutesAfter  = 30;            // หยุดหลังข่าว (นาที)
 input bool              InpNewsIncludeMedium = false;         // รวมข่าวความสำคัญปานกลาง
-input group "ตัวเลือกเสริม: ตัวกรองสัญญาณของอินดิเคเตอร์ (ค่าเริ่มต้นปิด)"
+input group "ตัวเลือกเสริม: ตัวกรองสัญญาณ (ค่าเริ่มต้นปิด)"
 input bool              InpUseAdxFilter      = false;          // สัญญาณเฉพาะตอน ADX แรง
 input double            InpAdxSignalMin      = 25.0;           // เกณฑ์ ADX ของสัญญาณ (ต้องสูงกว่า)
 input ENUM_TIMEFRAMES   InpHtfFilterTf       = PERIOD_CURRENT; // กรองด้วยเทรนด์ TF ใหญ่ (CURRENT = ไม่ใช้)
@@ -193,27 +181,50 @@ input int               InpAdxSmoothing      = 14;    // ADX: การปรั
 input double            InpAdxRangeLevel     = 20.0;  // ADX ต่ำกว่านี้ = ไซด์เวย์
 input double            InpAdxStrongLevel    = 25.0;  // ADX ตั้งแต่นี้ = เทรนด์แรง
 input double            InpNeutralZone       = 10.0;  // โซนกลาง ± (หลายไทม์เฟรม)
+input group "สี"
+input color             InpUpColor           = C'8,153,129';   // ขาขึ้น
+input color             InpDownColor         = C'242,54,69';   // ขาลง
+input color             InpEntryColor        = C'91,156,246';  // Entry
+input color             InpTp1Color          = C'38,166,154';  // TP1
+input color             InpTp2Color          = C'8,153,129';   // TP2
+input color             InpTp3Color          = C'0,105,92';    // TP3
+input color             InpSlColor           = C'242,54,69';   // SL
+input color             InpSupportColor      = C'8,153,129';   // เส้นแนวรับ
+input color             InpResistanceColor   = C'242,54,69';   // เส้นแนวต้าน
+input color             InpChannelColor      = C'91,156,246';  // กรอบราคา
 
-//--- Globals
+//--- Globals (the signal engines are declared after the class)
 CTrade          g_trade;
-int             g_handle = INVALID_HANDLE;      // trade timeframe (signals)
-int             g_dispHandle = INVALID_HANDLE;  // chart timeframe (drawing), may equal g_handle
 ENUM_TIMEFRAMES g_tf = PERIOD_M15;
 ulong           g_magic = 0;
 bool            g_netting = false;
-bool            g_indAdded = false;
-string          g_indName = "";
-string          g_objPrefix = "";
+string          g_prefix = "";
 datetime        g_lastBarTime = 0;
+datetime        g_viewBar = 0;
 datetime        g_modifyBlockedUntil = 0;
+datetime        g_waitSince = 0;
 int             g_lastDir = 0;
 string          g_lastEvent = "-";
 string          g_filterState = "ปกติ";
 bool            g_resultsDirty = true;
 datetime        g_resultsTime = 0;
-datetime        g_waitSince = 0;
-MqlParam        g_params[];
 string          g_onceKeys[];
+//--- Chart-timeframe candles used for drawing (index 0 = oldest)
+datetime        g_vt[];
+double          g_vh[], g_vl[], g_vc[];
+int             g_vn = 0;
+//--- Dashboard values
+bool            g_haveData = false;
+double          g_dashAdx = EMPTY_VALUE, g_dashPlusDi = EMPTY_VALUE, g_dashMinusDi = EMPTY_VALUE;
+int             g_dashDir = 0;
+datetime        g_dashNow = 0;
+ENUM_TIMEFRAMES g_tfList[5] = {PERIOD_M5, PERIOD_M15, PERIOD_M30, PERIOD_H1, PERIOD_H4};
+datetime        g_tfLast[5];
+bool            g_tfOk[5];
+int             g_tfSignals[5], g_tfWins[5], g_tfLosses[5];
+double          g_tfSumR[5];
+datetime        g_tfComputed = 0;
+string          g_geoState = "";
 
 //+------------------------------------------------------------------+
 //| Small helpers                                                    |
@@ -343,86 +354,1525 @@ string RetcodeTh(const uint rc)
   }
 
 //+------------------------------------------------------------------+
-//| Indicator parameters (order = indicator input order, colors      |
-//| excluded). One ParamX(...) per line: tools/check_inputs.py       |
-//| compares this list with the indicator.                           |
+//| Indicator math on MqlRates arrays (index 0 = oldest).            |
+//| Used for the higher-timeframe filter and the MTF trend table.    |
+//| Same formulas as TradingView ta.rma / ta.supertrend / ta.dmi.    |
 //+------------------------------------------------------------------+
-void ParamAdd(const ENUM_DATATYPE type, const long iv, const double dv, const string sv)
+double RatesTr(const MqlRates &r[], const int i)
   {
-   int n = ArraySize(g_params);
-   ArrayResize(g_params, n + 1);
-   g_params[n].type = type;
-   g_params[n].integer_value = iv;
-   g_params[n].double_value = dv;
-   g_params[n].string_value = sv;
+   if(i == 0)
+      return r[i].high - r[i].low;
+   return MathMax(r[i].high - r[i].low, MathMax(MathAbs(r[i].high - r[i - 1].close), MathAbs(r[i].low - r[i - 1].close)));
   }
-void ParamStr(const string v)  { ParamAdd(TYPE_STRING, 0, 0.0, v); }
-void ParamInt(const long v)    { ParamAdd(TYPE_INT, v, 0.0, ""); }
-void ParamDbl(const double v)  { ParamAdd(TYPE_DOUBLE, 0, v, ""); }
-void ParamBool(const bool v)   { ParamAdd(TYPE_BOOL, v ? 1 : 0, 0.0, ""); }
 
-void BuildIndicatorParams(const bool draw)
+void Rma(const double &src[], const int period, double &out[])
   {
-   ArrayResize(g_params, 0);
-   ParamStr(IND_PATH);
-   ParamDbl(InpFactor);
-   ParamInt(InpAtrPeriod);
-   ParamDbl(InpSlAtrMult);
-   ParamDbl(InpTp1R);
-   ParamDbl(InpTp2R);
-   ParamDbl(InpTp3R);
-   ParamBool(InpShowSignals);
-   ParamBool(InpShowTrendLine);
-   ParamBool(InpShowFill);
-   ParamBool(InpShowCandleColors);
-   ParamBool(InpShowLevels);
-   ParamBool(InpShowBoxes);
-   ParamBool(InpShowTpMarks);
-   ParamBool(InpShowPriceLabels);
-   ParamInt(InpPriceLabelOffset);
-   ParamInt(InpMaxBars);
-   ParamInt(InpObjectBars);
-   ParamBool(InpHideAllDashboards);
-   ParamInt(InpStatsMode);
-   ParamInt(InpStatsPeriod);
-   ParamInt(InpStatsCorner);
-   ParamInt(InpTfStatsMode);
-   ParamInt(InpTfStatsDays);
-   ParamInt(InpTfStatsCorner);
-   ParamInt(InpAdxMode);
-   ParamInt(InpAdxCorner);
-   ParamInt(InpMtfMode);
-   ParamInt(InpMtfCorner);
-   ParamInt(InpHistoryMode);
-   ParamInt(InpHistoryCorner);
-   ParamInt(InpDashFontSize);
-   ParamBool(false); // InpAlertOnSignal (the EA sends its own notifications)
-   ParamBool(false); // InpAlertOnTpSl
-   ParamBool(false); // InpAlertPopup
-   ParamBool(false); // InpAlertPush
-   ParamBool(InpUseAdxFilter);
-   ParamDbl(InpAdxSignalMin);
-   ParamInt(InpHtfFilterTf);
-   ParamBool(InpUseEma200Filter);
-   ParamBool(InpBreakoutSignals);
-   ParamBool(InpReentrySt);
-   ParamBool(InpReentryEma);
-   ParamBool(InpReentryEmaFast);
-   ParamInt(InpReentryEmaLength);
-   ParamBool(InpShowKeyLevels);
-   ParamBool(InpShowTrendlines);
-   ParamBool(InpShowChannel);
-   ParamBool(InpOnlyCurrentSlope);
-   ParamInt(InpPivotLength);
-   ParamInt(InpKeyLevelsCount);
-   ParamDbl(InpKeyLevelTolAtr);
-   ParamInt(InpAdxLength);
-   ParamInt(InpAdxSmoothing);
-   ParamDbl(InpAdxRangeLevel);
-   ParamDbl(InpAdxStrongLevel);
-   ParamDbl(InpNeutralZone);
-   ParamBool(draw); // InpDrawObjects
-   ParamInt(InpLogLevel);
+   int n = ArraySize(src);
+   ArrayResize(out, n);
+   bool seeded = false;
+   double prev = 0.0;
+   int run = 0;
+   for(int i = 0; i < n; i++)
+     {
+      bool valid = src[i] != EMPTY_VALUE;
+      if(!seeded)
+        {
+         run = valid ? run + 1 : 0;
+         if(run >= period)
+           {
+            double sum = 0.0;
+            for(int k = i - period + 1; k <= i; k++)
+               sum += src[k];
+            prev = sum / period;
+            seeded = true;
+            out[i] = prev;
+           }
+         else
+            out[i] = EMPTY_VALUE;
+        }
+      else
+        {
+         if(valid)
+            prev = (prev * (period - 1) + src[i]) / period;
+         out[i] = prev;
+        }
+     }
+  }
+
+void RatesSupertrend(const MqlRates &r[], int &dir[])
+  {
+   int n = ArraySize(r);
+   ArrayResize(dir, n);
+   double tr[], atr[];
+   ArrayResize(tr, n);
+   for(int i = 0; i < n; i++)
+      tr[i] = RatesTr(r, i);
+   Rma(tr, InpAtrPeriod, atr);
+   double upperPrev = 0.0, lowerPrev = 0.0, stPrev = 0.0;
+   for(int i = 0; i < n; i++)
+     {
+      dir[i] = 0;
+      if(atr[i] == EMPTY_VALUE)
+         continue;
+      double src = (r[i].high + r[i].low) / 2.0;
+      double upper = src + InpFactor * atr[i];
+      double lower = src - InpFactor * atr[i];
+      double prevClose = i > 0 ? r[i - 1].close : r[i].close;
+      lower = (lower > lowerPrev || prevClose < lowerPrev) ? lower : lowerPrev;
+      upper = (upper < upperPrev || prevClose > upperPrev) ? upper : upperPrev;
+      int d;
+      if(i == 0 || atr[i - 1] == EMPTY_VALUE)
+         d = 1;
+      else
+         if(stPrev == upperPrev)
+            d = r[i].close > upper ? -1 : 1;
+         else
+            d = r[i].close < lower ? 1 : -1;
+      double st = d == -1 ? lower : upper;
+      dir[i] = d;
+      upperPrev = upper;
+      lowerPrev = lower;
+      stPrev = st;
+     }
+  }
+
+double RatesAdxLast(const MqlRates &r[])
+  {
+   int n = ArraySize(r);
+   double tr[], pdm[], mdm[];
+   ArrayResize(tr, n);
+   ArrayResize(pdm, n);
+   ArrayResize(mdm, n);
+   for(int i = 0; i < n; i++)
+     {
+      tr[i] = RatesTr(r, i);
+      if(i == 0)
+        {
+         pdm[i] = EMPTY_VALUE;
+         mdm[i] = EMPTY_VALUE;
+         continue;
+        }
+      double up = r[i].high - r[i - 1].high;
+      double down = r[i - 1].low - r[i].low;
+      pdm[i] = (up > down && up > 0.0) ? up : 0.0;
+      mdm[i] = (down > up && down > 0.0) ? down : 0.0;
+     }
+   double trur[], ps[], ms[], dx[], sm[];
+   Rma(tr, InpAdxLength, trur);
+   Rma(pdm, InpAdxLength, ps);
+   Rma(mdm, InpAdxLength, ms);
+   ArrayResize(dx, n);
+   for(int i = 0; i < n; i++)
+     {
+      dx[i] = EMPTY_VALUE;
+      if(trur[i] == EMPTY_VALUE || trur[i] == 0.0 || ps[i] == EMPTY_VALUE || ms[i] == EMPTY_VALUE)
+         continue;
+      double p = 100.0 * ps[i] / trur[i], m = 100.0 * ms[i] / trur[i];
+      double s = p + m;
+      dx[i] = MathAbs(p - m) / (s != 0.0 ? s : 1.0);
+     }
+   Rma(dx, InpAdxSmoothing, sm);
+   return (n == 0 || sm[n - 1] == EMPTY_VALUE) ? EMPTY_VALUE : 100.0 * sm[n - 1];
+  }
+
+//+------------------------------------------------------------------+
+//| Signal engine: indicator values, signals and the virtual trade   |
+//| (same model as the TradingView statistics). Arrays: index 0 =    |
+//| oldest bar. Used for the chart and for each row of the win-rate  |
+//| per timeframe table.                                             |
+//+------------------------------------------------------------------+
+struct TradeRec
+  {
+   datetime          time;       // signal candle open time
+   int               side;       // 1 = BUY, -1 = SELL
+   bool              resolved;   // win/loss known
+   bool              win;
+   double            statR;      // R for the statistics (TP1 = win, SL = -1, reversal = real R)
+   bool              histDone;   // outcome for the history table recorded
+   string            outcome;    // TP1 / TP2 / TP3 / TP2→SL / SL / REV
+   double            histR;
+   bool              slHit;
+  };
+
+// What happened on one closed candle (used for drawing and alerts).
+struct BarEvents
+  {
+   bool              buy;
+   bool              sell;
+   bool              tpHit[3];
+   double            tpPrice[3];
+   bool              slHit;
+   double            slPrice;
+  };
+
+void ClearEvents(BarEvents &ev)
+  {
+   ev.buy = false;
+   ev.sell = false;
+   for(int k = 0; k < 3; k++)
+     {
+      ev.tpHit[k] = false;
+      ev.tpPrice[k] = 0.0;
+     }
+   ev.slHit = false;
+   ev.slPrice = 0.0;
+  }
+
+class CEngine
+  {
+public:
+   ENUM_TIMEFRAMES   tf;
+   int               first;        // first calculated bar
+   int               lastClosed;   // last closed bar run through Closed()
+   bool              htfOn;
+   datetime          htfTime[];
+   int               htfDir[];
+   //--- series
+   double            atr[], upper[], lower[], st[], dir[], trur[], ps[], ms[], dx[], adxRaw[], adx[], ema200[], emaRe[];
+   //--- virtual trade
+   int               tDir;
+   double            entry, sl, tp1, tp2, tp3;
+   int               tradeBar;
+   bool              tp1Reached, tp2Reached, tp3Reached, resolved, histRecorded;
+   bool              reLongArmed, reShortArmed, emaLongPull, emaShortPull;
+   //--- pivots (bar indexes, -1 = none)
+   double            prevSupP, lastSupP, prevResP, lastResP;
+   int               prevSupB, lastSupB, prevResB, lastResB;
+   double            kSupPrice[], kResPrice[];
+   int               kSupBar[], kResBar[];
+   //--- records
+   TradeRec          recs[];
+   int               recCount;
+
+   void              Init(const ENUM_TIMEFRAMES timeframe)
+     {
+      tf = timeframe;
+      htfOn = InpHtfFilterTf != PERIOD_CURRENT && PeriodSeconds(InpHtfFilterTf) > PeriodSeconds(timeframe);
+     }
+
+   void              Resize(const int total)
+     {
+      ArrayResize(atr, total, 1000);
+      ArrayResize(upper, total, 1000);
+      ArrayResize(lower, total, 1000);
+      ArrayResize(st, total, 1000);
+      ArrayResize(dir, total, 1000);
+      ArrayResize(trur, total, 1000);
+      ArrayResize(ps, total, 1000);
+      ArrayResize(ms, total, 1000);
+      ArrayResize(dx, total, 1000);
+      ArrayResize(adxRaw, total, 1000);
+      ArrayResize(adx, total, 1000);
+      ArrayResize(ema200, total, 1000);
+      ArrayResize(emaRe, total, 1000);
+     }
+
+   void              Reset(const int total, const int firstBar)
+     {
+      Resize(total);
+      first = firstBar;
+      lastClosed = firstBar;   // the first bar has no previous bar for a signal
+      tDir = 0;
+      entry = EMPTY_VALUE;
+      sl = EMPTY_VALUE;
+      tp1 = EMPTY_VALUE;
+      tp2 = EMPTY_VALUE;
+      tp3 = EMPTY_VALUE;
+      tradeBar = -1;
+      tp1Reached = false;
+      tp2Reached = false;
+      tp3Reached = false;
+      resolved = false;
+      histRecorded = false;
+      reLongArmed = false;
+      reShortArmed = false;
+      emaLongPull = false;
+      emaShortPull = false;
+      prevSupP = EMPTY_VALUE;
+      lastSupP = EMPTY_VALUE;
+      prevResP = EMPTY_VALUE;
+      lastResP = EMPTY_VALUE;
+      prevSupB = -1;
+      lastSupB = -1;
+      prevResB = -1;
+      lastResB = -1;
+      ArrayResize(kSupPrice, 0);
+      ArrayResize(kResPrice, 0);
+      ArrayResize(kSupBar, 0);
+      ArrayResize(kResBar, 0);
+      ArrayResize(recs, 0);
+      recCount = 0;
+      for(int i = 0; i < firstBar && i < total; i++)
+        {
+         atr[i] = EMPTY_VALUE;
+         upper[i] = EMPTY_VALUE;
+         lower[i] = EMPTY_VALUE;
+         st[i] = EMPTY_VALUE;
+         dir[i] = 0.0;
+         trur[i] = EMPTY_VALUE;
+         ps[i] = EMPTY_VALUE;
+         ms[i] = EMPTY_VALUE;
+         dx[i] = EMPTY_VALUE;
+         adxRaw[i] = EMPTY_VALUE;
+         adx[i] = EMPTY_VALUE;
+         ema200[i] = EMPTY_VALUE;
+         emaRe[i] = EMPTY_VALUE;
+        }
+     }
+
+   //--- Higher-timeframe direction of the last HTF candle closed when `barOpen` started (no repaint).
+   bool              LoadHtf(const datetime fromTime)
+     {
+      MqlRates h[];
+      int secs = PeriodSeconds(InpHtfFilterTf);
+      datetime from = (datetime)((long)fromTime - (long)secs * (InpAtrPeriod * 20 + 50));
+      datetime to = (datetime)((long)TimeCurrent() + secs);
+      int got = CopyRates(_Symbol, InpHtfFilterTf, from, to, h);
+      if(got < InpAtrPeriod + 3)
+        {
+         Log(LOG_NORMAL, StringFormat("ข้อมูล TF ใหญ่ %s ยังไม่พร้อม (ได้ %d แท่ง, error %d) จะลองใหม่", TfName(InpHtfFilterTf), got, GetLastError()));
+         return false;
+        }
+      int d[];
+      RatesSupertrend(h, d);
+      ArrayResize(htfTime, got);
+      ArrayResize(htfDir, got);
+      for(int j = 0; j < got; j++)
+        {
+         htfTime[j] = h[j].time;
+         htfDir[j] = d[j];
+        }
+      return true;
+     }
+
+   int               HtfDirAt(const datetime barOpen)
+     {
+      int n = ArraySize(htfTime);
+      int secs = PeriodSeconds(InpHtfFilterTf);
+      int lo = 0, hi = n - 1, found = -1;
+      while(lo <= hi)
+        {
+         int mid = (lo + hi) / 2;
+         if((long)htfTime[mid] + secs <= (long)barOpen)
+           {
+            found = mid;
+            lo = mid + 1;
+           }
+         else
+            hi = mid - 1;
+        }
+      return found < 0 ? 0 : htfDir[found];
+     }
+
+   double            TrAt(const int i, const double &h[], const double &l[], const double &c[])
+     {
+      if(i <= first)
+         return h[i] - l[i];
+      return MathMax(h[i] - l[i], MathMax(MathAbs(h[i] - c[i - 1]), MathAbs(l[i] - c[i - 1])));
+     }
+
+   double            PlusDmAt(const int i, const double &h[], const double &l[])
+     {
+      double up = h[i] - h[i - 1], down = l[i - 1] - l[i];
+      return (up > down && up > 0.0) ? up : 0.0;
+     }
+
+   double            MinusDmAt(const int i, const double &h[], const double &l[])
+     {
+      double up = h[i] - h[i - 1], down = l[i - 1] - l[i];
+      return (down > up && down > 0.0) ? down : 0.0;
+     }
+
+   // TradingView ta.ema: seeded with an SMA of the first `len` closes.
+   double            EmaAt(const int i, const int len, const double &c[], const double &buf[])
+     {
+      int k = i - first;
+      if(k < len - 1)
+         return EMPTY_VALUE;
+      if(k == len - 1)
+        {
+         double s = 0.0;
+         for(int j = i - len + 1; j <= i; j++)
+            s += c[j];
+         return s / len;
+        }
+      if(buf[i - 1] == EMPTY_VALUE)
+         return EMPTY_VALUE;
+      double alpha = 2.0 / (len + 1);
+      return alpha * c[i] + (1.0 - alpha) * buf[i - 1];
+     }
+
+   //--- Indicator values of bar i from bar i-1 (also called on every tick for the open candle).
+   void              Step(const int i, const double &h[], const double &l[], const double &c[])
+     {
+      int k = i - first;
+      int p = InpAtrPeriod;
+      double a = EMPTY_VALUE;
+      if(k == p - 1)
+        {
+         double s = 0.0;
+         for(int j = i - p + 1; j <= i; j++)
+            s += TrAt(j, h, l, c);
+         a = s / p;
+        }
+      else
+         if(k >= p && atr[i - 1] != EMPTY_VALUE)
+            a = (atr[i - 1] * (p - 1) + TrAt(i, h, l, c)) / p;
+      atr[i] = a;
+
+      //--- Supertrend (ta.supertrend)
+      int d = 0;
+      double s1 = EMPTY_VALUE;
+      upper[i] = EMPTY_VALUE;
+      lower[i] = EMPTY_VALUE;
+      if(a != EMPTY_VALUE)
+        {
+         double upPrev = (k > 0 && upper[i - 1] != EMPTY_VALUE) ? upper[i - 1] : 0.0;
+         double loPrev = (k > 0 && lower[i - 1] != EMPTY_VALUE) ? lower[i - 1] : 0.0;
+         double src = (h[i] + l[i]) / 2.0;
+         double up = src + InpFactor * a;
+         double lo = src - InpFactor * a;
+         double prevClose = k > 0 ? c[i - 1] : c[i];
+         lo = (lo > loPrev || prevClose < loPrev) ? lo : loPrev;
+         up = (up < upPrev || prevClose > upPrev) ? up : upPrev;
+         if(k == 0 || atr[i - 1] == EMPTY_VALUE)
+            d = 1;
+         else
+            if(st[i - 1] == upper[i - 1])
+               d = c[i] > up ? -1 : 1;
+            else
+               d = c[i] < lo ? 1 : -1;
+         s1 = d == -1 ? lo : up;
+         upper[i] = up;
+         lower[i] = lo;
+        }
+      st[i] = s1;
+      dir[i] = d;
+
+      //--- ADX (ta.dmi)
+      int L = InpAdxLength, S = InpAdxSmoothing;
+      double tr1 = EMPTY_VALUE, p1 = EMPTY_VALUE, m1 = EMPTY_VALUE;
+      if(k == L - 1)
+        {
+         double s = 0.0;
+         for(int j = i - L + 1; j <= i; j++)
+            s += TrAt(j, h, l, c);
+         tr1 = s / L;
+        }
+      else
+         if(k >= L && trur[i - 1] != EMPTY_VALUE)
+            tr1 = (trur[i - 1] * (L - 1) + TrAt(i, h, l, c)) / L;
+      if(k == L)
+        {
+         double sp = 0.0, sm = 0.0;
+         for(int j = i - L + 1; j <= i; j++)
+           {
+            sp += PlusDmAt(j, h, l);
+            sm += MinusDmAt(j, h, l);
+           }
+         p1 = sp / L;
+         m1 = sm / L;
+        }
+      else
+         if(k > L && ps[i - 1] != EMPTY_VALUE)
+           {
+            p1 = (ps[i - 1] * (L - 1) + PlusDmAt(i, h, l)) / L;
+            m1 = (ms[i - 1] * (L - 1) + MinusDmAt(i, h, l)) / L;
+           }
+      trur[i] = tr1;
+      ps[i] = p1;
+      ms[i] = m1;
+      double x = EMPTY_VALUE;
+      if(tr1 != EMPTY_VALUE && p1 != EMPTY_VALUE)
+        {
+         if(tr1 == 0.0)
+            x = 0.0;
+         else
+           {
+            double pdi = 100.0 * p1 / tr1, mdi = 100.0 * m1 / tr1;
+            double sum = pdi + mdi;
+            x = MathAbs(pdi - mdi) / (sum != 0.0 ? sum : 1.0);
+           }
+        }
+      dx[i] = x;
+      double ar = EMPTY_VALUE;
+      if(k == L + S - 1)
+        {
+         double s = 0.0;
+         bool ok = true;
+         for(int j = i - S + 1; j <= i; j++)
+           {
+            if(dx[j] == EMPTY_VALUE)
+               ok = false;
+            else
+               s += dx[j];
+           }
+         if(ok)
+            ar = s / S;
+        }
+      else
+         if(k > L + S - 1 && adxRaw[i - 1] != EMPTY_VALUE)
+            ar = x == EMPTY_VALUE ? adxRaw[i - 1] : (adxRaw[i - 1] * (S - 1) + x) / S;
+      adxRaw[i] = ar;
+      adx[i] = ar == EMPTY_VALUE ? EMPTY_VALUE : 100.0 * ar;
+
+      //--- EMAs
+      ema200[i] = EmaAt(i, 200, c, ema200);
+      emaRe[i] = EmaAt(i, MathMax(1, InpReentryEmaLength), c, emaRe);
+     }
+
+   double            PlusDi(const int i)  { return (trur[i] != EMPTY_VALUE && trur[i] > 0.0 && ps[i] != EMPTY_VALUE) ? 100.0 * ps[i] / trur[i] : EMPTY_VALUE; }
+   double            MinusDi(const int i) { return (trur[i] != EMPTY_VALUE && trur[i] > 0.0 && ms[i] != EMPTY_VALUE) ? 100.0 * ms[i] / trur[i] : EMPTY_VALUE; }
+
+   void              RecResolve(const double r, const bool win)
+     {
+      if(recCount == 0)
+         return;
+      recs[recCount - 1].resolved = true;
+      recs[recCount - 1].win = win;
+      recs[recCount - 1].statR = r;
+     }
+
+   void              RecHistory(const string outcome, const double r, const bool slTouched)
+     {
+      if(histRecorded || recCount == 0)
+         return;
+      recs[recCount - 1].histDone = true;
+      recs[recCount - 1].outcome = outcome;
+      recs[recCount - 1].histR = r;
+      recs[recCount - 1].slHit = slTouched;
+      histRecorded = true;
+     }
+
+   void              NewTrade(const int side, const int i, const datetime t, const double c, const double a)
+     {
+      entry = c;
+      double risk = a * InpSlAtrMult;
+      sl = c - side * risk;
+      tp1 = c + side * risk * InpTp1R;
+      tp2 = c + side * risk * InpTp2R;
+      tp3 = c + side * risk * InpTp3R;
+      tDir = side;
+      tradeBar = i;
+      tp1Reached = false;
+      tp2Reached = false;
+      tp3Reached = false;
+      resolved = false;
+      histRecorded = false;
+      reLongArmed = false;
+      reShortArmed = false;
+      emaLongPull = false;
+      emaShortPull = false;
+      if(recCount >= ArraySize(recs))
+         ArrayResize(recs, recCount + 256);
+      recs[recCount].time = t;
+      recs[recCount].side = side;
+      recs[recCount].resolved = false;
+      recs[recCount].win = false;
+      recs[recCount].statR = 0.0;
+      recs[recCount].histDone = false;
+      recs[recCount].outcome = "";
+      recs[recCount].histR = 0.0;
+      recs[recCount].slHit = false;
+      recCount++;
+     }
+
+   string            MaxTpText() { return tp3Reached ? "TP3" : tp2Reached ? "TP2" : "TP1"; }
+   double            MaxTpR()    { return tp3Reached ? InpTp3R : tp2Reached ? InpTp2R : InpTp1R; }
+
+   //--- Pivot confirmed on bar i (pivot bar = i - L). Left side strictly lower/higher.
+   double            PivotHighAt(const int i, const double &h[])
+     {
+      int L = InpPivotLength, p = i - L;
+      if(p - L < first)
+         return EMPTY_VALUE;
+      for(int j = p - L; j <= p + L; j++)
+        {
+         if(j == p)
+            continue;
+         if(j < p ? h[j] >= h[p] : h[j] > h[p])
+            return EMPTY_VALUE;
+        }
+      return h[p];
+     }
+
+   double            PivotLowAt(const int i, const double &l[])
+     {
+      int L = InpPivotLength, p = i - L;
+      if(p - L < first)
+         return EMPTY_VALUE;
+      for(int j = p - L; j <= p + L; j++)
+        {
+         if(j == p)
+            continue;
+         if(j < p ? l[j] <= l[p] : l[j] < l[p])
+            return EMPTY_VALUE;
+        }
+      return l[p];
+     }
+
+   // Value of the line through two pivots at bar x (EMPTY if no line).
+   double            LineAt(const int b1, const double p1, const int b2, const double p2, const int x)
+     {
+      if(b1 < 0 || b2 < 0 || b1 == b2 || p1 == EMPTY_VALUE || p2 == EMPTY_VALUE)
+         return EMPTY_VALUE;
+      return p1 + (p2 - p1) / (b2 - b1) * (x - b1);
+     }
+
+   // Upper / lower breakout boundaries at bar x (same construction as the TradingView script).
+   void              BreakoutBounds(const int x, double &up, double &lo)
+     {
+      double supNow = LineAt(prevSupB, prevSupP, lastSupB, lastSupP, x);
+      double resNow = LineAt(prevResB, prevResP, lastResB, lastResP, x);
+      double supAtRes = lastResB >= 0 ? LineAt(prevSupB, prevSupP, lastSupB, lastSupP, lastResB) : EMPTY_VALUE;
+      double resAtSup = lastSupB >= 0 ? LineAt(prevResB, prevResP, lastResB, lastResP, lastSupB) : EMPTY_VALUE;
+      double upWidth = (supAtRes != EMPTY_VALUE && lastResP != EMPTY_VALUE) ? lastResP - supAtRes : EMPTY_VALUE;
+      double downWidth = (resAtSup != EMPTY_VALUE && lastSupP != EMPTY_VALUE) ? resAtSup - lastSupP : EMPTY_VALUE;
+      bool upValid = upWidth != EMPTY_VALUE && upWidth > 0.0 && supNow != EMPTY_VALUE;
+      bool downValid = downWidth != EMPTY_VALUE && downWidth > 0.0 && resNow != EMPTY_VALUE;
+      up = upValid ? supNow + upWidth : resNow;
+      lo = downValid ? resNow - downWidth : supNow;
+     }
+
+   void              AddKeyLevel(double &prices[], int &bars[], const double price, const int bar, const double tol)
+     {
+      int n = ArraySize(prices);
+      int match = -1;
+      double best = 0.0;
+      for(int j = 0; j < n; j++)
+        {
+         double dist = MathAbs(prices[j] - price);
+         if(dist <= tol && (match < 0 || dist < best))
+           {
+            match = j;
+            best = dist;
+           }
+        }
+      if(match >= 0)
+        {
+         prices[match] = (prices[match] + price) / 2.0;
+         return;
+        }
+      ArrayResize(prices, n + 1);
+      ArrayResize(bars, n + 1);
+      for(int j = n; j > 0; j--)
+        {
+         prices[j] = prices[j - 1];
+         bars[j] = bars[j - 1];
+        }
+      prices[0] = price;
+      bars[0] = bar;
+      if(ArraySize(prices) > InpKeyLevelsCount)
+        {
+         ArrayResize(prices, InpKeyLevelsCount);
+         ArrayResize(bars, InpKeyLevelsCount);
+        }
+     }
+
+   //--- Signals and the virtual trade on closed bar i.
+   void              Closed(const int i, const datetime &t[], const double &h[], const double &l[], const double &c[], BarEvents &ev)
+     {
+      ClearEvents(ev);
+      lastClosed = i;
+      int L = InpPivotLength;
+      double pivHigh = PivotHighAt(i, h);
+      double pivLow = PivotLowAt(i, l);
+      if(pivLow != EMPTY_VALUE)
+        {
+         prevSupP = lastSupP;
+         prevSupB = lastSupB;
+         lastSupP = pivLow;
+         lastSupB = i - L;
+        }
+      if(pivHigh != EMPTY_VALUE)
+        {
+         prevResP = lastResP;
+         prevResB = lastResB;
+         lastResP = pivHigh;
+         lastResB = i - L;
+        }
+
+      int d0 = (int)dir[i];
+      int d1 = (int)dir[i - 1];
+      bool up = d0 < 0, dn = d0 > 0;
+      double s0 = st[i];
+      double ema = emaRe[i], emaPrev = emaRe[i - 1];
+      bool emaOk = ema != EMPTY_VALUE && emaPrev != EMPTY_VALUE;
+      bool emaCrossUp = emaOk && c[i] > ema && c[i - 1] <= emaPrev;
+      bool emaCrossDown = emaOk && c[i] < ema && c[i - 1] >= emaPrev;
+
+      bool stBuy = d0 < 0 && d1 > 0;
+      bool stSell = d0 > 0 && d1 < 0;
+      bool reBuy = InpReentrySt && reLongArmed && up && s0 != EMPTY_VALUE && l[i] <= s0 && c[i] > s0;
+      bool reSell = InpReentrySt && reShortArmed && dn && s0 != EMPTY_VALUE && h[i] >= s0 && c[i] < s0;
+      bool emaReBuy = InpReentryEma && reLongArmed && up && emaLongPull && emaCrossUp;
+      bool emaReSell = InpReentryEma && reShortArmed && dn && emaShortPull && emaCrossDown;
+      bool fastBuy = InpReentryEmaFast && reLongArmed && up && ema != EMPTY_VALUE && l[i] <= ema && c[i] > ema;
+      bool fastSell = InpReentryEmaFast && reShortArmed && dn && ema != EMPTY_VALUE && h[i] >= ema && c[i] < ema;
+      bool boBuy = false, boSell = false;
+      if(InpBreakoutSignals)
+        {
+         double upNow = EMPTY_VALUE, loNow = EMPTY_VALUE, upPrev = EMPTY_VALUE, loPrev = EMPTY_VALUE;
+         BreakoutBounds(i, upNow, loNow);
+         BreakoutBounds(i - 1, upPrev, loPrev);
+         boBuy = upNow != EMPTY_VALUE && upPrev != EMPTY_VALUE && c[i] > upNow && c[i - 1] <= upPrev;
+         boSell = loNow != EMPTY_VALUE && loPrev != EMPTY_VALUE && c[i] < loNow && c[i - 1] >= loPrev;
+        }
+
+      bool adxOk = !InpUseAdxFilter || (adx[i] != EMPTY_VALUE && adx[i] > InpAdxSignalMin);
+      bool emaLongOk = !InpUseEma200Filter || (ema200[i] != EMPTY_VALUE && c[i] > ema200[i]);
+      bool emaShortOk = !InpUseEma200Filter || (ema200[i] != EMPTY_VALUE && c[i] < ema200[i]);
+      bool htfLongOk = true, htfShortOk = true;
+      if(htfOn)
+        {
+         int hd = HtfDirAt(t[i]);
+         htfLongOk = hd < 0;
+         htfShortOk = hd > 0;
+        }
+      bool buy = (stBuy || boBuy || reBuy || emaReBuy || fastBuy) && adxOk && emaLongOk && htfLongOk;
+      bool sell = (stSell || boSell || reSell || emaReSell || fastSell) && adxOk && emaShortOk && htfShortOk;
+      if(InpReentryEma && reLongArmed && up && emaCrossDown)
+         emaLongPull = true;
+      if(InpReentryEma && reShortArmed && dn && emaCrossUp)
+         emaShortPull = true;
+
+      //--- Open virtual trade: SL first, then TP1 (whole trade closed at TP1 / SL / reversal for the statistics)
+      if(tDir != 0 && !resolved)
+        {
+         bool slTouch = tDir == 1 ? l[i] <= sl : h[i] >= sl;
+         bool tp1Touch = tDir == 1 ? h[i] >= tp1 : l[i] <= tp1;
+         if(slTouch)
+           {
+            ev.slHit = true;
+            ev.slPrice = sl;
+            RecResolve(-1.0, false);
+            RecHistory("SL", -1.0, true);
+            resolved = true;
+            tDir = 0;
+           }
+         else
+            if(tp1Touch)
+              {
+               RecResolve(InpTp1R, true);
+               resolved = true;
+              }
+        }
+      //--- After TP1 the trade runs toward TP2/TP3; back to the original SL ends it.
+      if(tDir != 0 && tp1Reached)
+        {
+         bool slTouch = tDir == 1 ? l[i] <= sl : h[i] >= sl;
+         if(slTouch)
+           {
+            ev.slHit = true;
+            ev.slPrice = sl;
+            RecHistory(MaxTpText() + "→SL", MaxTpR(), true);
+            tDir = 0;
+           }
+        }
+      if(tDir != 0)
+        {
+         bool isLong = tDir == 1;
+         if(!tp1Reached && (isLong ? h[i] >= tp1 : l[i] <= tp1))
+           {
+            tp1Reached = true;
+            ev.tpHit[0] = true;
+            ev.tpPrice[0] = tp1;
+           }
+         if(!tp2Reached && (isLong ? h[i] >= tp2 : l[i] <= tp2))
+           {
+            tp2Reached = true;
+            ev.tpHit[1] = true;
+            ev.tpPrice[1] = tp2;
+           }
+         if(!tp3Reached && (isLong ? h[i] >= tp3 : l[i] <= tp3))
+           {
+            tp3Reached = true;
+            ev.tpHit[2] = true;
+            ev.tpPrice[2] = tp3;
+            if(isLong)
+              {
+               reLongArmed = true;
+               emaLongPull = false;
+              }
+            else
+              {
+               reShortArmed = true;
+               emaShortPull = false;
+              }
+            RecHistory("TP3", InpTp3R, false);
+           }
+        }
+
+      //--- A new signal while the previous trade is still open: close it at this candle's close.
+      double risk = (entry != EMPTY_VALUE && sl != EMPTY_VALUE) ? MathAbs(entry - sl) : 0.0;
+      double reversalR = (tDir != 0 && risk > 0.0) ? (c[i] - entry) * tDir / risk : 0.0;
+      if((buy || sell) && tDir != 0 && !resolved)
+        {
+         RecResolve(reversalR, reversalR > 0.0);
+         resolved = true;
+        }
+      if((buy || sell) && tDir != 0 && !histRecorded)
+        {
+         string outcome = tp3Reached ? "TP3" : tp2Reached ? "TP2" : tp1Reached ? "TP1" : "REV";
+         double r = tp3Reached ? InpTp3R : tp2Reached ? InpTp2R : tp1Reached ? InpTp1R : reversalR;
+         RecHistory(outcome, r, false);
+        }
+
+      if(buy && atr[i] != EMPTY_VALUE)
+         NewTrade(1, i, t[i], c[i], atr[i]);
+      if(sell && atr[i] != EMPTY_VALUE)
+         NewTrade(-1, i, t[i], c[i], atr[i]);
+      ev.buy = buy && atr[i] != EMPTY_VALUE;
+      ev.sell = sell && atr[i] != EMPTY_VALUE;
+
+      if(InpShowKeyLevels && atr[i] != EMPTY_VALUE)
+        {
+         double tol = atr[i] * InpKeyLevelTolAtr;
+         if(pivLow != EMPTY_VALUE)
+            AddKeyLevel(kSupPrice, kSupBar, pivLow, i - L, tol);
+         if(pivHigh != EMPTY_VALUE)
+            AddKeyLevel(kResPrice, kResBar, pivHigh, i - L, tol);
+        }
+     }
+
+   // Statistics of the signals that started at or after `cutoff`.
+   void              Stats(const datetime cutoff, int &signals, int &wins, int &losses, double &sumR)
+     {
+      signals = 0;
+      wins = 0;
+      losses = 0;
+      sumR = 0.0;
+      for(int k = 0; k < recCount; k++)
+        {
+         if(recs[k].time < cutoff)
+            continue;
+         signals++;
+         if(!recs[k].resolved)
+            continue;
+         sumR += recs[k].statR;
+         if(recs[k].win)
+            wins++;
+         else
+            losses++;
+        }
+     }
+  };
+
+CEngine g_eng;    // chart timeframe: labels, lines, statistics
+CEngine g_teng;   // trade timeframe: orders
+
+//+------------------------------------------------------------------+
+//| Chart objects                                                    |
+//+------------------------------------------------------------------+
+bool ObjEnsure(const string name, const ENUM_OBJECT type, const datetime t1, const double p1, const datetime t2 = 0, const double p2 = 0.0)
+  {
+   if(ObjectFind(0, name) >= 0)
+      return true;
+   bool ok = (type == OBJ_TREND || type == OBJ_RECTANGLE) ? ObjectCreate(0, name, type, 0, t1, p1, t2, p2)
+                                                          : ObjectCreate(0, name, type, 0, t1, p1);
+   if(!ok)
+      LogOnce(LOG_ERRORS, "obj" + IntegerToString(GetLastError()) + EnumToString(type),
+              StringFormat("วาดวัตถุ %s (%s) ไม่สำเร็จ error %d", name, EnumToString(type), GetLastError()));
+   return ok;
+  }
+
+void ObjText(const string name, const datetime t, const double price, const string text, const color clr,
+             const int size, const ENUM_ANCHOR_POINT anchor, const string tip = "")
+  {
+   if(!ObjEnsure(name, OBJ_TEXT, t, price))
+      return;
+   ObjectSetInteger(0, name, OBJPROP_TIME, 0, t);
+   ObjectSetDouble(0, name, OBJPROP_PRICE, 0, price);
+   ObjectSetString(0, name, OBJPROP_TEXT, text);
+   ObjectSetString(0, name, OBJPROP_FONT, "Tahoma");
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, size);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, name, OBJPROP_ANCHOR, anchor);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+   ObjectSetString(0, name, OBJPROP_TOOLTIP, tip == "" ? text : tip);
+  }
+
+void ObjLine(const string name, const datetime t1, const double p1, const datetime t2, const double p2,
+             const color clr, const ENUM_LINE_STYLE style, const int width, const bool rayRight)
+  {
+   if(!ObjEnsure(name, OBJ_TREND, t1, p1, t2, p2))
+      return;
+   ObjectSetInteger(0, name, OBJPROP_TIME, 0, t1);
+   ObjectSetDouble(0, name, OBJPROP_PRICE, 0, p1);
+   ObjectSetInteger(0, name, OBJPROP_TIME, 1, t2);
+   ObjectSetDouble(0, name, OBJPROP_PRICE, 1, p2);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, name, OBJPROP_STYLE, style);
+   ObjectSetInteger(0, name, OBJPROP_WIDTH, width);
+   ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, rayRight);
+   ObjectSetInteger(0, name, OBJPROP_RAY_LEFT, false);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+   ObjectSetInteger(0, name, OBJPROP_BACK, false);
+  }
+
+void ObjBox(const string name, const datetime t1, const double p1, const datetime t2, const double p2, const color clr)
+  {
+   if(!ObjEnsure(name, OBJ_RECTANGLE, t1, p1, t2, p2))
+      return;
+   ObjectSetInteger(0, name, OBJPROP_TIME, 0, t1);
+   ObjectSetDouble(0, name, OBJPROP_PRICE, 0, p1);
+   ObjectSetInteger(0, name, OBJPROP_TIME, 1, t2);
+   ObjectSetDouble(0, name, OBJPROP_PRICE, 1, p2);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, name, OBJPROP_FILL, true);
+   ObjectSetInteger(0, name, OBJPROP_BACK, true);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+  }
+
+void ObjDelete(const string name)
+  {
+   if(ObjectFind(0, name) >= 0)
+      ObjectDelete(0, name);
+  }
+
+//+------------------------------------------------------------------+
+//| Drawing of one closed bar, the latest trade and the patterns     |
+//+------------------------------------------------------------------+
+void DrawBarEvents(const int i, const datetime &time[], const double &h[], const double &l[], const double &c[], const BarEvents &ev)
+  {
+   string id = IntegerToString((long)time[i]);
+   bool isLong = g_eng.tDir >= 0;
+   if(InpShowTpMarks)
+     {
+      color tpClr[3];
+      tpClr[0] = InpTp1Color;
+      tpClr[1] = InpTp2Color;
+      tpClr[2] = InpTp3Color;
+      for(int k = 0; k < 3; k++)
+         if(ev.tpHit[k])
+            ObjText(g_prefix + "ev_tp" + IntegerToString(k + 1) + "_" + id, time[i], ev.tpPrice[k], "✓ TP" + IntegerToString(k + 1), tpClr[k], 7,
+                    isLong ? ANCHOR_UPPER : ANCHOR_LOWER);
+      if(ev.slHit)
+         ObjText(g_prefix + "ev_sl_" + id, time[i], ev.slPrice, "✗ SL", InpSlColor, 7, ANCHOR_CENTER);
+     }
+   if(InpShowSignals)
+     {
+      if(ev.buy)
+         ObjText(g_prefix + "ev_buy_" + id, time[i], l[i], "▲ BUY", InpUpColor, 7, ANCHOR_UPPER,
+                 "BUY " + Fmt(c[i]) + " · " + TimeToString(time[i], TIME_DATE | TIME_MINUTES));
+      if(ev.sell)
+         ObjText(g_prefix + "ev_sell_" + id, time[i], h[i], "▼ SELL", InpDownColor, 7, ANCHOR_LOWER,
+                 "SELL " + Fmt(c[i]) + " · " + TimeToString(time[i], TIME_DATE | TIME_MINUTES));
+     }
+  }
+
+void DrawTradeObjects(const int ratesTotal, const datetime &time[])
+  {
+   string names[] = {"lvE", "lvT1", "lvT2", "lvT3", "lvS", "pxE", "pxT1", "pxT2", "pxT3", "pxS", "bxT1", "bxT2", "bxT3", "bxS"};
+   if(g_eng.entry == EMPTY_VALUE || g_eng.tradeBar < 0)
+     {
+      for(int k = 0; k < ArraySize(names); k++)
+         ObjDelete(g_prefix + names[k]);
+      return;
+     }
+   int sec = PeriodSeconds();
+   datetime t1 = time[g_eng.tradeBar];
+   datetime tEnd = (datetime)((long)time[ratesTotal - 1] + (long)sec * InpPriceLabelOffset);
+   double lv[5];
+   lv[0] = g_eng.entry;
+   lv[1] = g_eng.tp1;
+   lv[2] = g_eng.tp2;
+   lv[3] = g_eng.tp3;
+   lv[4] = g_eng.sl;
+   color cl[5];
+   cl[0] = InpEntryColor;
+   cl[1] = InpTp1Color;
+   cl[2] = InpTp2Color;
+   cl[3] = InpTp3Color;
+   cl[4] = InpSlColor;
+   string title[5] = {"Entry", "TP1", "TP2", "TP3", "SL"};
+   for(int k = 0; k < 5; k++)
+     {
+      if(InpShowLevels)
+         ObjLine(g_prefix + names[k], t1, lv[k], tEnd, lv[k], cl[k], STYLE_DASH, (k == 0 || k == 4) ? 2 : 1, false);
+      else
+         ObjDelete(g_prefix + names[k]);
+      if(InpShowPriceLabels)
+         ObjText(g_prefix + names[5 + k], tEnd, lv[k], "  " + title[k] + "  " + Fmt(lv[k]), cl[k], 8, ANCHOR_LEFT);
+      else
+         ObjDelete(g_prefix + names[5 + k]);
+     }
+   color bg = ChartBg();
+   if(InpShowBoxes)
+     {
+      ObjBox(g_prefix + "bxT1", t1, g_eng.entry, tEnd, g_eng.tp1, Blend(InpTp1Color, bg, 0.18));
+      ObjBox(g_prefix + "bxT2", t1, g_eng.tp1, tEnd, g_eng.tp2, Blend(InpTp2Color, bg, 0.13));
+      ObjBox(g_prefix + "bxT3", t1, g_eng.tp2, tEnd, g_eng.tp3, Blend(InpTp3Color, bg, 0.10));
+      ObjBox(g_prefix + "bxS", t1, g_eng.entry, tEnd, g_eng.sl, Blend(InpSlColor, bg, 0.15));
+     }
+   else
+      for(int k = 10; k < 14; k++)
+         ObjDelete(g_prefix + names[k]);
+  }
+
+void DrawPatternObjects(const int ratesTotal, const datetime &time[])
+  {
+   int sec = PeriodSeconds();
+   int d0 = (int)g_eng.dir[ratesTotal - 1];
+   //--- Key levels
+   for(int j = 0; j < 5; j++)
+     {
+      string ns = g_prefix + "kS" + IntegerToString(j);
+      string nr = g_prefix + "kR" + IntegerToString(j);
+      if(InpShowKeyLevels && j < ArraySize(g_eng.kSupPrice) && g_eng.kSupBar[j] >= 0)
+         ObjLine(ns, time[g_eng.kSupBar[j]], g_eng.kSupPrice[j], (datetime)((long)time[g_eng.kSupBar[j]] + sec), g_eng.kSupPrice[j], InpSupportColor, STYLE_DOT, 1, true);
+      else
+         ObjDelete(ns);
+      if(InpShowKeyLevels && j < ArraySize(g_eng.kResPrice) && g_eng.kResBar[j] >= 0)
+         ObjLine(nr, time[g_eng.kResBar[j]], g_eng.kResPrice[j], (datetime)((long)time[g_eng.kResBar[j]] + sec), g_eng.kResPrice[j], InpResistanceColor, STYLE_DOT, 1, true);
+      else
+         ObjDelete(nr);
+     }
+   //--- Diagonal trend lines through the last two pivots
+   bool risingSupport = g_eng.prevSupB >= 0 && g_eng.lastSupB >= 0 && g_eng.lastSupP > g_eng.prevSupP;
+   bool fallingResistance = g_eng.prevResB >= 0 && g_eng.lastResB >= 0 && g_eng.lastResP < g_eng.prevResP;
+   bool allowSup = InpShowTrendlines && g_eng.prevSupB >= 0 && g_eng.lastSupB >= 0 && (!InpOnlyCurrentSlope || (d0 < 0 && risingSupport));
+   bool allowRes = InpShowTrendlines && g_eng.prevResB >= 0 && g_eng.lastResB >= 0 && (!InpOnlyCurrentSlope || (d0 > 0 && fallingResistance));
+   if(allowSup)
+      ObjLine(g_prefix + "tlS", time[g_eng.prevSupB], g_eng.prevSupP, time[g_eng.lastSupB], g_eng.lastSupP, InpSupportColor, STYLE_SOLID, 2, true);
+   else
+      ObjDelete(g_prefix + "tlS");
+   if(allowRes)
+      ObjLine(g_prefix + "tlR", time[g_eng.prevResB], g_eng.prevResP, time[g_eng.lastResB], g_eng.lastResP, InpResistanceColor, STYLE_SOLID, 2, true);
+   else
+      ObjDelete(g_prefix + "tlR");
+   //--- Parallel channel
+   string chName = g_prefix + "chan";
+   bool drawn = false;
+   if(InpShowChannel)
+     {
+      double supAtRes = g_eng.lastResB >= 0 ? g_eng.LineAt(g_eng.prevSupB, g_eng.prevSupP, g_eng.lastSupB, g_eng.lastSupP, g_eng.lastResB) : EMPTY_VALUE;
+      double resAtSup = g_eng.lastSupB >= 0 ? g_eng.LineAt(g_eng.prevResB, g_eng.prevResP, g_eng.lastResB, g_eng.lastResP, g_eng.lastSupB) : EMPTY_VALUE;
+      bool supValid = supAtRes != EMPTY_VALUE && g_eng.lastResP != EMPTY_VALUE && g_eng.lastResP > supAtRes
+                      && (!InpOnlyCurrentSlope || (d0 < 0 && g_eng.lastSupP > g_eng.prevSupP));
+      bool resValid = resAtSup != EMPTY_VALUE && g_eng.lastSupP != EMPTY_VALUE && g_eng.lastSupP < resAtSup
+                      && (!InpOnlyCurrentSlope || (d0 > 0 && g_eng.lastResP < g_eng.prevResP));
+      if(supValid || resValid)
+        {
+         int b1, b2;
+         double p1, p2, width;
+         if(supValid)
+           {
+            b1 = g_eng.prevSupB;
+            b2 = g_eng.lastSupB;
+            p1 = g_eng.prevSupP;
+            p2 = g_eng.lastSupP;
+            width = g_eng.lastResP - supAtRes;
+           }
+         else
+           {
+            b1 = g_eng.prevResB;
+            b2 = g_eng.lastResB;
+            p1 = g_eng.prevResP;
+            p2 = g_eng.lastResP;
+            width = -(resAtSup - g_eng.lastSupP);
+           }
+         bool ok = ObjectFind(0, chName) >= 0 || ObjectCreate(0, chName, OBJ_CHANNEL, 0, time[b1], p1, time[b2], p2, time[b1], p1 + width);
+         if(!ok)
+            LogOnce(LOG_ERRORS, "chan" + IntegerToString(GetLastError()), StringFormat("วาดกรอบราคาไม่สำเร็จ error %d", GetLastError()));
+         else
+           {
+            ObjectSetInteger(0, chName, OBJPROP_TIME, 0, time[b1]);
+            ObjectSetDouble(0, chName, OBJPROP_PRICE, 0, p1);
+            ObjectSetInteger(0, chName, OBJPROP_TIME, 1, time[b2]);
+            ObjectSetDouble(0, chName, OBJPROP_PRICE, 1, p2);
+            ObjectSetInteger(0, chName, OBJPROP_TIME, 2, time[b1]);
+            ObjectSetDouble(0, chName, OBJPROP_PRICE, 2, p1 + width);
+            ObjectSetInteger(0, chName, OBJPROP_COLOR, InpChannelColor);
+            ObjectSetInteger(0, chName, OBJPROP_FILL, true);
+            ObjectSetInteger(0, chName, OBJPROP_BACK, true);
+            ObjectSetInteger(0, chName, OBJPROP_RAY_RIGHT, true);
+            ObjectSetInteger(0, chName, OBJPROP_SELECTABLE, false);
+            ObjectSetInteger(0, chName, OBJPROP_HIDDEN, true);
+            drawn = true;
+            Log(LOG_DETAIL, StringFormat("กรอบราคา: %s %s → %s %s กว้าง %s", TimeToString(time[b1]), Fmt(p1), TimeToString(time[b2]), Fmt(p2), Fmt(width)));
+           }
+        }
+     }
+   if(!drawn)
+      ObjDelete(chName);
+  }
+
+//+------------------------------------------------------------------+
+//| Dashboards (tables made of labels, stacked per chart corner)     |
+//+------------------------------------------------------------------+
+string g_tTxt[];
+color  g_tClr[];
+string g_tTip[];
+int    g_tCols = 1;
+int    g_stack[4];
+int    g_cornerW[4];
+string g_geoNow = "";
+
+void TBegin(const int cols)
+  {
+   g_tCols = cols;
+   ArrayResize(g_tTxt, 0);
+   ArrayResize(g_tClr, 0);
+   ArrayResize(g_tTip, 0);
+  }
+
+void TCell(const string text, const color clr, const string tip = "")
+  {
+   int n = ArraySize(g_tTxt);
+   ArrayResize(g_tTxt, n + 1);
+   ArrayResize(g_tClr, n + 1);
+   ArrayResize(g_tTip, n + 1);
+   g_tTxt[n] = text;
+   g_tClr[n] = clr;
+   g_tTip[n] = tip;
+  }
+
+void TEnd(const string id, const ENUM_BASE_CORNER corner)
+  {
+   string pfx = g_prefix + "D" + id + "_";
+   ObjectsDeleteAll(0, pfx);
+   int n = ArraySize(g_tTxt);
+   if(n == 0)
+      return;
+   int rows = (n + g_tCols - 1) / g_tCols;
+   int fs = MathMax(6, InpDashFontSize);
+   int rowH = fs * 2 + 3;
+   double charW = fs * 0.85 + 0.5;
+   int colW[];
+   ArrayResize(colW, g_tCols);
+   ArrayInitialize(colW, 0);
+   for(int k = 0; k < n; k++)
+     {
+      int w = (int)(StringLen(g_tTxt[k]) * charW) + 12;
+      if(w > colW[k % g_tCols])
+         colW[k % g_tCols] = w;
+     }
+   int W = 8;
+   for(int c = 0; c < g_tCols; c++)
+      W += colW[c];
+   int H = rows * rowH + 6;
+   bool isRight = corner == CORNER_RIGHT_UPPER || corner == CORNER_RIGHT_LOWER;
+   bool isLower = corner == CORNER_LEFT_LOWER || corner == CORNER_RIGHT_LOWER;
+   int x0 = 10;
+   int y0 = (isLower ? 10 : 20) + g_stack[(int)corner];
+   g_stack[(int)corner] += H + 6;
+   if(W + x0 > g_cornerW[(int)corner])
+      g_cornerW[(int)corner] = W + x0;
+   g_geoNow += StringFormat("%s:%s %dx%d y%d; ", id, EnumToString(corner), W, H, y0);
+
+   color bg = Blend(ChartBg(), ChartFg(), 0.88);
+   string bgName = pfx + "bg";
+   if(ObjectCreate(0, bgName, OBJ_RECTANGLE_LABEL, 0, 0, 0))
+     {
+      ObjectSetInteger(0, bgName, OBJPROP_CORNER, corner);
+      ObjectSetInteger(0, bgName, OBJPROP_XDISTANCE, isRight ? x0 + W : x0);
+      ObjectSetInteger(0, bgName, OBJPROP_YDISTANCE, isLower ? y0 + H : y0);
+      ObjectSetInteger(0, bgName, OBJPROP_XSIZE, W);
+      ObjectSetInteger(0, bgName, OBJPROP_YSIZE, H);
+      ObjectSetInteger(0, bgName, OBJPROP_BGCOLOR, bg);
+      ObjectSetInteger(0, bgName, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+      ObjectSetInteger(0, bgName, OBJPROP_COLOR, bg);
+      ObjectSetInteger(0, bgName, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, bgName, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, bgName, OBJPROP_BACK, false);
+     }
+   else
+      LogOnce(LOG_ERRORS, "tblbg" + IntegerToString(GetLastError()), StringFormat("วาดพื้นตาราง %s ไม่สำเร็จ error %d", id, GetLastError()));
+
+   for(int k = 0; k < n; k++)
+     {
+      if(g_tTxt[k] == "")
+         continue;
+      int r = k / g_tCols, c = k % g_tCols;
+      int colX = 6;
+      for(int j = 0; j < c; j++)
+         colX += colW[j];
+      int rowY = 3 + r * rowH;
+      string name = pfx + IntegerToString(k);
+      if(!ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0))
+        {
+         LogOnce(LOG_ERRORS, "tbl" + IntegerToString(GetLastError()), StringFormat("วาดข้อความตาราง %s ไม่สำเร็จ error %d", id, GetLastError()));
+         continue;
+        }
+      ObjectSetInteger(0, name, OBJPROP_CORNER, corner);
+      ObjectSetInteger(0, name, OBJPROP_ANCHOR, ANCHOR_LEFT_UPPER);
+      ObjectSetInteger(0, name, OBJPROP_XDISTANCE, isRight ? x0 + W - colX : x0 + colX);
+      ObjectSetInteger(0, name, OBJPROP_YDISTANCE, isLower ? y0 + H - rowY : y0 + rowY);
+      ObjectSetString(0, name, OBJPROP_TEXT, g_tTxt[k]);
+      ObjectSetString(0, name, OBJPROP_FONT, "Tahoma");
+      ObjectSetInteger(0, name, OBJPROP_FONTSIZE, fs);
+      ObjectSetInteger(0, name, OBJPROP_COLOR, g_tClr[k]);
+      ObjectSetString(0, name, OBJPROP_TOOLTIP, g_tTip[k] == "" ? g_tTxt[k] : g_tTip[k]);
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+     }
+  }
+
+// Warn (once per layout) when the tables do not fit on the chart or overlap.
+void CheckLayout()
+  {
+   int cw = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
+   int ch = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
+   string warn = "";
+   if(cw > 0 && ch > 0)
+     {
+      if(g_cornerW[CORNER_LEFT_UPPER] + g_cornerW[CORNER_RIGHT_UPPER] > cw)
+         warn += "ตารางมุมซ้ายบนกับขวาบนกว้างรวมเกินจอ อาจทับกัน; ";
+      if(g_cornerW[CORNER_LEFT_LOWER] + g_cornerW[CORNER_RIGHT_LOWER] > cw)
+         warn += "ตารางมุมซ้ายล่างกับขวาล่างกว้างรวมเกินจอ อาจทับกัน; ";
+      if(g_stack[CORNER_LEFT_UPPER] + g_stack[CORNER_LEFT_LOWER] + 30 > ch)
+         warn += "ตารางฝั่งซ้ายสูงรวมเกินจอ อาจทับกัน; ";
+      if(g_stack[CORNER_RIGHT_UPPER] + g_stack[CORNER_RIGHT_LOWER] + 30 > ch)
+         warn += "ตารางฝั่งขวาสูงรวมเกินจอ อาจทับกัน; ";
+     }
+   string state = StringFormat("จอ %dx%d · %s", cw, ch, g_geoNow);
+   if(state != g_geoState)
+     {
+      g_geoState = state;
+      Log(LOG_DETAIL, "ตำแหน่งตาราง: " + state);
+      if(warn != "")
+         Log(LOG_NORMAL, "⚠ " + warn + "(ปรับมุมหรือซ่อนบางตารางใน Inputs) · " + state);
+     }
+  }
+
+string ThState(const int state)
+  {
+   return state > 0 ? "ขาขึ้น" : state < 0 ? "ขาลง" : "กลาง";
+  }
+
+// TradingView trendScore: ADX below the range level = 50 (neutral), uptrend = 50 + ADX, downtrend = 50 - ADX.
+double TrendScore(const int d, const double adx)
+  {
+   if(d == 0 || adx == EMPTY_VALUE || adx < InpAdxRangeLevel)
+      return 50.0;
+   double b = MathMin(adx, 50.0);
+   return d < 0 ? 50.0 + b : 50.0 - b;
+  }
+
+// 1 = bullish, -1 = bearish, 0 = neutral
+int TrendState(const int d, const double adx)
+  {
+   double s = TrendScore(d, adx);
+   if(s >= 50.0 - InpNeutralZone && s <= 50.0 + InpNeutralZone)
+      return 0;
+   return d < 0 ? 1 : -1;
+  }
+
+string PeriodText()
+  {
+   switch(InpStatsPeriod)
+     {
+      case STATS_1H:
+         return "1 ชม.";
+      case STATS_4H:
+         return "4 ชม.";
+      case STATS_1D:
+         return "1 วัน";
+      case STATS_1W:
+         return "1 สัปดาห์";
+      case STATS_1M:
+         return "1 เดือน";
+      default:
+         return "ทั้งหมด";
+     }
+  }
+
+int PeriodSecondsOfStats()
+  {
+   switch(InpStatsPeriod)
+     {
+      case STATS_1H:
+         return 3600;
+      case STATS_4H:
+         return 4 * 3600;
+      case STATS_1D:
+         return 86400;
+      case STATS_1W:
+         return 7 * 86400;
+      case STATS_1M:
+         return 30 * 86400;
+      default:
+         return 0;
+     }
+  }
+
+//--- Win rate per timeframe: run the same engine on each timeframe over the same calendar window.
+void ComputeTfTable(const bool force)
+  {
+   int days = MathMax(1, MathMin(InpTfStatsDays, 365));
+   datetime now = TimeCurrent();
+   datetime from = (datetime)((long)now - (long)days * 86400);
+   for(int k = 0; k < 5; k++)
+     {
+      ENUM_TIMEFRAMES tf = g_tfList[k];
+      int secs = PeriodSeconds(tf);
+      int warm = MathMax(300, InpAtrPeriod + InpAdxLength + InpAdxSmoothing + 2 * InpPivotLength + 210);
+      datetime start = (datetime)((long)from - (long)secs * warm);
+      MqlRates r[];
+      int got = CopyRates(_Symbol, tf, start, now, r);
+      if(got < warm / 2)
+        {
+         g_tfOk[k] = false;
+         Log(LOG_DETAIL, StringFormat("ตารางเทียบ TF: ข้อมูล %s ยังไม่พร้อม (ได้ %d แท่ง, error %d)", TfName(tf), got, GetLastError()));
+         continue;
+        }
+      if(!force && g_tfOk[k] && r[got - 1].time == g_tfLast[k])
+         continue;   // nothing new on this timeframe
+      double h[], l[], c[];
+      datetime t[];
+      ArrayResize(h, got);
+      ArrayResize(l, got);
+      ArrayResize(c, got);
+      ArrayResize(t, got);
+      for(int i = 0; i < got; i++)
+        {
+         h[i] = r[i].high;
+         l[i] = r[i].low;
+         c[i] = r[i].close;
+         t[i] = r[i].time;
+        }
+      CEngine e;
+      e.Init(tf);
+      if(e.htfOn && !e.LoadHtf(t[0]))
+        {
+         g_tfOk[k] = false;
+         continue;
+        }
+      e.Reset(got, 0);
+      BarEvents ev;
+      for(int i = 0; i < got; i++)
+         e.Step(i, h, l, c);
+      for(int i = 1; i <= got - 2; i++)
+         e.Closed(i, t, h, l, c, ev);
+      int sigs = 0, wins = 0, losses = 0;
+      double sumR = 0.0;
+      e.Stats(from, sigs, wins, losses, sumR);
+      g_tfSignals[k] = sigs;
+      g_tfWins[k] = wins;
+      g_tfLosses[k] = losses;
+      g_tfSumR[k] = sumR;
+      g_tfLast[k] = r[got - 1].time;
+      g_tfOk[k] = true;
+      Log(LOG_DETAIL, StringFormat("ตารางเทียบ TF %s: %d แท่ง สัญญาณ %d ชนะ %d แพ้ %d กำไร %.2fR", TfName(tf), got,
+                                   g_tfSignals[k], g_tfWins[k], g_tfLosses[k], g_tfSumR[k]));
+     }
+   g_tfComputed = now;
+  }
+
+void DrawDashboards()
+  {
+   color fg = ChartFg();
+   color headClr = InpEntryColor;
+   bool hideAll = InpHideAllDashboards || !g_haveData;
+
+   //--- Statistics of this chart's timeframe
+   if(!hideAll && InpStatsMode != DASH_HIDDEN)
+     {
+      int secs = PeriodSecondsOfStats();
+      datetime cutoff = secs > 0 ? (datetime)((long)g_dashNow - secs) : 0;
+      int signals, wins, losses;
+      double sumR;
+      g_eng.Stats(cutoff, signals, wins, losses, sumR);
+      int closed = wins + losses;
+      string wr = closed > 0 ? DoubleToString(100.0 * wins / closed, 1) + " %" : "-";
+      color pc = sumR >= 0.0 ? InpUpColor : InpDownColor;
+      string tipWr = "ชนะ ÷ เทรดที่รู้ผล × 100 · สมมติปิดทั้งหมดที่ TP1 หรือ SL หรือเมื่อเกิดสัญญาณกลับทิศ";
+      string tipR = "ผลรวมกำไร/ขาดทุนเป็นหน่วย R (1R = ระยะ SL) · ยังไม่หักสเปรด";
+      TBegin(2);
+      if(InpStatsMode == DASH_COMPACT)
+        {
+         TCell("อัตราชนะ " + TfName(PERIOD_CURRENT) + " (" + PeriodText() + ")", headClr, tipWr);
+         TCell(wr, fg, tipWr);
+         TCell("กำไร", pc, tipR);
+         TCell(DoubleToString(sumR, 2) + " R", pc, tipR);
+        }
+      else
+        {
+         TCell("สถิติย้อนหลัง " + TfName(PERIOD_CURRENT) + " · " + PeriodText(), headClr, "นับสัญญาณที่เกิดในช่วงเวลาที่เลือก จากแท่งที่คำนวณบนกราฟนี้");
+         TCell("", fg);
+         TCell("สัญญาณ", fg, "จำนวน BUY + SELL");
+         TCell(IntegerToString(signals), fg);
+         TCell("รู้ผลแล้ว", fg, "ชนะ + แพ้ (เทรดที่ยังวิ่งอยู่ไม่นับ)");
+         TCell(IntegerToString(closed), fg);
+         TCell("ชนะ", InpUpColor, "ถึง TP1 ก่อนโดน SL หรือปิดตอนกลับทิศแล้วกำไร");
+         TCell(IntegerToString(wins), InpUpColor);
+         TCell("แพ้", InpDownColor, "โดน SL ก่อนถึง TP1 หรือปิดตอนกลับทิศแล้วขาดทุน");
+         TCell(IntegerToString(losses), InpDownColor);
+         TCell("อัตราชนะ", fg, tipWr);
+         TCell(wr, fg);
+         TCell("กำไร (R)", pc, tipR);
+         TCell(DoubleToString(sumR, 2) + " R", pc);
+        }
+      TEnd("stats", InpStatsCorner);
+     }
+   else
+      ObjectsDeleteAll(0, g_prefix + "Dstats_");
+
+   //--- Win rate per timeframe
+   if(!hideAll && InpTfStatsMode != DASH_HIDDEN)
+     {
+      int best = -1;
+      for(int k = 0; k < 5; k++)
+         if(g_tfOk[k] && g_tfWins[k] + g_tfLosses[k] > 0 && (best < 0 || g_tfSumR[k] > g_tfSumR[best]))
+            best = k;
+      string tip = StringFormat("ใช้สูตรและค่าตั้งเดียวกับกราฟนี้ นับสัญญาณใน %d วันล่าสุดของทุก TF · ★ = กำไร R รวมสูงสุด · ยังไม่หักสเปรด", InpTfStatsDays);
+      if(InpTfStatsMode == DASH_COMPACT)
+         TBegin(1);
+      else
+        {
+         TBegin(5);
+         TCell(StringFormat("เทียบ TF (%d วัน)", InpTfStatsDays), headClr, tip);
+         TCell("สัญญาณ", headClr, tip);
+         TCell("ชนะ/แพ้", headClr, tip);
+         TCell("อัตราชนะ", headClr, tip);
+         TCell("กำไร R", headClr, tip);
+        }
+      for(int k = 0; k < 5; k++)
+        {
+         string name = TfName(g_tfList[k]) + (k == best ? " ★" : "") + (g_tfList[k] == (ENUM_TIMEFRAMES)_Period ? " •" : "");
+         int closed = g_tfWins[k] + g_tfLosses[k];
+         string wr = (g_tfOk[k] && closed > 0) ? DoubleToString(100.0 * g_tfWins[k] / closed, 1) + "%" : "-";
+         color rc = !g_tfOk[k] ? fg : g_tfSumR[k] >= 0.0 ? InpUpColor : InpDownColor;
+         string rText = g_tfOk[k] ? StringFormat("%+.1fR", g_tfSumR[k]) : "รอข้อมูล";
+         if(InpTfStatsMode == DASH_COMPACT)
+            TCell(name + "  " + wr + "  " + rText, rc, tip);
+         else
+           {
+            TCell(name, k == best ? headClr : fg, tip);
+            TCell(g_tfOk[k] ? IntegerToString(g_tfSignals[k]) : "-", fg);
+            TCell(g_tfOk[k] ? IntegerToString(g_tfWins[k]) + "/" + IntegerToString(g_tfLosses[k]) : "-", fg);
+            TCell(wr, fg);
+            TCell(rText, rc);
+           }
+        }
+      TEnd("tfs", InpTfStatsCorner);
+     }
+   else
+      ObjectsDeleteAll(0, g_prefix + "Dtfs_");
+
+   //--- ADX
+   if(!hideAll && InpAdxMode != DASH_HIDDEN)
+     {
+      double adx = g_dashAdx;
+      string phase = adx == EMPTY_VALUE ? "รอข้อมูล" : adx < InpAdxRangeLevel ? "ไซด์เวย์" : adx < InpAdxStrongLevel ? "กำลังเปลี่ยน" : "เทรนด์แรง";
+      color phaseClr = adx == EMPTY_VALUE ? fg : adx < InpAdxRangeLevel ? InpDownColor : adx < InpAdxStrongLevel ? fg : InpUpColor;
+      bool diOk = g_dashPlusDi != EMPTY_VALUE && g_dashMinusDi != EMPTY_VALUE;
+      bool active = adx != EMPTY_VALUE && adx >= InpAdxStrongLevel && diOk
+                    && ((g_dashDir < 0 && g_dashPlusDi > g_dashMinusDi) || (g_dashDir > 0 && g_dashMinusDi > g_dashPlusDi));
+      string adxText = adx == EMPTY_VALUE ? "-" : DoubleToString(adx, 2);
+      string tipAdx = "ความแรงของเทรนด์ 0–100 (ไม่บอกทิศ) · < " + DoubleToString(InpAdxRangeLevel, 0) + " ไซด์เวย์, ≥ "
+                      + DoubleToString(InpAdxStrongLevel, 0) + " เทรนด์แรง";
+      string tipFilter = "เข้าได้ = ADX ≥ " + DoubleToString(InpAdxStrongLevel, 0) + " และแรงซื้อ/ขายไปทางเดียวกับ Supertrend · แสดงผลอย่างเดียว";
+      TBegin(2);
+      if(InpAdxMode == DASH_COMPACT)
+        {
+         TCell("ADX " + adxText, phaseClr, tipAdx);
+         TCell(active ? "เข้าได้" : "รอ", active ? InpUpColor : InpDownColor, tipFilter);
+        }
+      else
+        {
+         string side = !diOk ? "-" : g_dashPlusDi > g_dashMinusDi ? "ขาขึ้น" : g_dashMinusDi > g_dashPlusDi ? "ขาลง" : "กลาง";
+         TCell("ความแรงเทรนด์ (ADX)", headClr);
+         TCell("", fg);
+         TCell("ADX", fg, tipAdx);
+         TCell(adxText, phaseClr);
+         TCell("+DI แรงซื้อ", InpUpColor, "ยิ่งสูงยิ่งมีแรงซื้อ");
+         TCell(diOk ? DoubleToString(g_dashPlusDi, 2) : "-", InpUpColor);
+         TCell("−DI แรงขาย", InpDownColor, "ยิ่งสูงยิ่งมีแรงขาย");
+         TCell(diOk ? DoubleToString(g_dashMinusDi, 2) : "-", InpDownColor);
+         TCell("สภาวะตลาด", fg, "ไซด์เวย์ = ราคาแกว่งไม่มีทิศ สัญญาณหลอกเยอะ");
+         TCell(phase, phaseClr);
+         TCell("ฝั่งที่แรงกว่า", fg, "+DI > −DI = ขาขึ้น, −DI > +DI = ขาลง");
+         TCell(side, side == "ขาขึ้น" ? InpUpColor : side == "ขาลง" ? InpDownColor : fg);
+         TCell("Supertrend", fg, "ทิศของ Supertrend บนไทม์เฟรมนี้");
+         TCell(g_dashDir < 0 ? "ขาขึ้น" : g_dashDir > 0 ? "ขาลง" : "-", g_dashDir < 0 ? InpUpColor : InpDownColor);
+         TCell("สถานะ", fg, tipFilter);
+         TCell(active ? "เข้าได้" : "รอ", active ? InpUpColor : InpDownColor);
+        }
+      TEnd("adx", InpAdxCorner);
+     }
+   else
+      ObjectsDeleteAll(0, g_prefix + "Dadx_");
+
+   //--- Multi-timeframe trend
+   if(!hideAll && InpMtfMode != DASH_HIDDEN)
+     {
+      ENUM_TIMEFRAMES tfs[5] = {PERIOD_M5, PERIOD_M15, PERIOD_H1, PERIOD_H4, PERIOD_D1};
+      string tipScore = "คะแนน 0–100: ADX < " + DoubleToString(InpAdxRangeLevel, 0) + " = 50 · ขาขึ้น = 50 + ADX · ขาลง = 50 − ADX";
+      if(InpMtfMode == DASH_COMPACT)
+         TBegin(5);
+      else
+        {
+         TBegin(3);
+         TCell("ไทม์เฟรม", headClr, "เทรนด์ของไทม์เฟรมอื่นบนสินทรัพย์เดียวกัน");
+         TCell("คะแนน", headClr, tipScore);
+         TCell("ทิศทาง", headClr, "จาก Supertrend + ADX ของไทม์เฟรมนั้น (แท่งปัจจุบัน)");
+        }
+      for(int k = 0; k < 5; k++)
+        {
+         MqlRates r[];
+         int d = 0;
+         double adx = EMPTY_VALUE;
+         int got = CopyRates(_Symbol, tfs[k], 0, 400, r);
+         if(got > InpAtrPeriod + InpAdxLength + InpAdxSmoothing)
+           {
+            int dd[];
+            RatesSupertrend(r, dd);
+            d = dd[ArraySize(dd) - 1];
+            adx = RatesAdxLast(r);
+           }
+         else
+            Log(LOG_DETAIL, StringFormat("เทรนด์หลาย TF: ข้อมูล %s ยังไม่พร้อม (ได้ %d แท่ง)", TfName(tfs[k]), got));
+         double sc = TrendScore(d, adx);
+         int state = TrendState(d, adx);
+         color sclr = state > 0 ? InpUpColor : state < 0 ? InpDownColor : fg;
+         string arrow = state > 0 ? "▲" : state < 0 ? "▼" : "•";
+         if(InpMtfMode == DASH_COMPACT)
+            TCell(TfName(tfs[k]) + " " + arrow, sclr, TfName(tfs[k]) + ": " + ThState(state) + " (คะแนน " + DoubleToString(sc, 0) + ") · ▲ ขึ้น ▼ ลง • กลาง");
+         else
+           {
+            TCell(TfName(tfs[k]), fg);
+            TCell(DoubleToString(sc, 1), sclr, tipScore);
+            TCell(ThState(state), sclr);
+           }
+        }
+      TEnd("mtf", InpMtfCorner);
+     }
+   else
+      ObjectsDeleteAll(0, g_prefix + "Dmtf_");
+
+   //--- Trade history
+   if(!hideAll && InpHistoryMode != DASH_HIDDEN)
+     {
+      int maxRows = InpHistoryMode == DASH_COMPACT ? 3 : 10;
+      string tipOutcome = "TP1/TP2/TP3 = TP สูงสุดที่ไปถึง · →SL = ถึง TP แล้วกลับมาโดน SL · SL = โดน SL ก่อน TP1 · กลับทิศ = มีสัญญาณตรงข้ามก่อน";
+      TBegin(5);
+      TCell("#", headClr, "1 = ล่าสุด");
+      TCell("ฝั่ง", headClr);
+      TCell("ผล", headClr, tipOutcome);
+      TCell("R", headClr, "ผลเป็นหน่วย R ถ้าปิดที่ TP สูงสุดที่ไปถึง · SL = −1R · กลับทิศ = R จริงตอนปิดแท่ง");
+      TCell("โดน SL", headClr, "ใช่ = ราคาแตะ SL (ก่อนหรือหลังถึง TP)");
+      int shown = 0;
+      for(int k = g_eng.recCount - 1; k >= 0 && shown < maxRows; k--)
+        {
+         if(!g_eng.recs[k].histDone)
+            continue;
+         shown++;
+         string oc = g_eng.recs[k].outcome == "REV" ? "กลับทิศ" : g_eng.recs[k].outcome;
+         TCell(IntegerToString(shown), fg);
+         TCell(g_eng.recs[k].side > 0 ? "ซื้อ" : "ขาย", g_eng.recs[k].side > 0 ? InpUpColor : InpDownColor);
+         TCell(oc, g_eng.recs[k].outcome == "SL" ? InpDownColor : g_eng.recs[k].outcome == "REV" ? fg : InpUpColor, tipOutcome);
+         TCell(DoubleToString(g_eng.recs[k].histR, 2) + "R", g_eng.recs[k].histR >= 0.0 ? InpUpColor : InpDownColor);
+         TCell(g_eng.recs[k].slHit ? "ใช่" : "ไม่", g_eng.recs[k].slHit ? InpDownColor : InpUpColor);
+        }
+      TEnd("hist", InpHistoryCorner);
+     }
+   else
+      ObjectsDeleteAll(0, g_prefix + "Dhist_");
   }
 
 //+------------------------------------------------------------------+
@@ -1003,80 +2453,195 @@ string EaFilterReasons(const double sigEntry, const double sigSl)
   }
 
 //+------------------------------------------------------------------+
-//| Signal on the candle that just closed                            |
+//| Running the engines                                              |
 //+------------------------------------------------------------------+
-// Returns false while the indicator has not calculated the new candle yet (retry next tick).
+int MinBars()
+  {
+   return MathMax(InpAtrPeriod, InpAdxLength + InpAdxSmoothing) + 2 * InpPivotLength + 5;
+  }
+
+// Copy the latest candles (index 0 = oldest, last = the open candle). Returns the count.
+int LoadCandles(const ENUM_TIMEFRAMES tf, datetime &t[], double &h[], double &l[], double &c[])
+  {
+   MqlRates r[];
+   int got = CopyRates(_Symbol, tf, 0, MathMax(InpMaxBars, 300), r);
+   if(got <= 0)
+      return 0;
+   ArrayResize(t, got);
+   ArrayResize(h, got);
+   ArrayResize(l, got);
+   ArrayResize(c, got);
+   for(int i = 0; i < got; i++)
+     {
+      t[i] = r[i].time;
+      h[i] = r[i].high;
+      l[i] = r[i].low;
+      c[i] = r[i].close;
+     }
+   return got;
+  }
+
+// Full run of an engine over the candles. `last` gets the events of the last closed candle.
+bool RunEngine(CEngine &e, const ENUM_TIMEFRAMES tf, const datetime &t[], const double &h[], const double &l[], const double &c[],
+               const int n, const bool draw, BarEvents &last)
+  {
+   e.Init(tf);
+   if(e.htfOn && !e.LoadHtf(t[0]))
+      return false;
+   e.Reset(n, 0);
+   for(int i = 0; i < n; i++)
+      e.Step(i, h, l, c);
+   BarEvents ev;
+   ClearEvents(last);
+   for(int i = 1; i <= n - 2; i++)
+     {
+      e.Closed(i, t, h, l, c, ev);
+      if(draw && i >= n - InpObjectBars)
+         DrawBarEvents(i, t, h, l, c, ev);
+      if(i == n - 2)
+         last = ev;
+     }
+   return true;
+  }
+
+// Supertrend line drawn as short segments (an EA cannot draw indicator plots).
+void DrawStLine()
+  {
+   ObjectsDeleteAll(0, g_prefix + "st_");
+   if(!InpShowIndicator || !InpShowTrendLine || g_vn < 2)
+      return;
+   int from = MathMax(g_eng.first + 1, g_vn - 1 - MathMax(10, InpLineBars));
+   for(int i = from; i < g_vn; i++)
+     {
+      int d0 = (int)g_eng.dir[i], d1 = (int)g_eng.dir[i - 1];
+      if(d0 == 0 || d0 != d1 || g_eng.st[i] == EMPTY_VALUE || g_eng.st[i - 1] == EMPTY_VALUE)
+         continue;
+      ObjLine(g_prefix + "st_" + IntegerToString(i), g_vt[i - 1], g_eng.st[i - 1], g_vt[i], g_eng.st[i],
+              d0 < 0 ? InpUpColor : InpDownColor, STYLE_SOLID, 2, false);
+     }
+  }
+
+// New candle on the chart timeframe: recalculate the labels, lines and statistics.
+bool RecomputeView()
+  {
+   int n = LoadCandles((ENUM_TIMEFRAMES)_Period, g_vt, g_vh, g_vl, g_vc);
+   if(n < MinBars())
+     {
+      LogOnce(LOG_NORMAL, "viewbars" + IntegerToString(n), StringFormat("แท่งบนกราฟยังน้อยเกินไป (%d < %d) รอข้อมูล", n, MinBars()));
+      return false;
+     }
+   ulong t0 = GetMicrosecondCount();
+   ObjectsDeleteAll(0, g_prefix + "ev_");
+   BarEvents last;
+   if(!RunEngine(g_eng, (ENUM_TIMEFRAMES)_Period, g_vt, g_vh, g_vl, g_vc, n, InpShowIndicator, last))
+      return false;
+   g_vn = n;
+   if(InpShowIndicator)
+     {
+      DrawStLine();
+      DrawTradeObjects(n, g_vt);
+      DrawPatternObjects(n, g_vt);
+     }
+   int lastBar = n - 1;
+   g_dashAdx = g_eng.adx[lastBar];
+   g_dashDir = (int)g_eng.dir[lastBar];
+   g_dashPlusDi = g_eng.PlusDi(lastBar);
+   g_dashMinusDi = g_eng.MinusDi(lastBar);
+   g_dashNow = g_vt[lastBar];
+   bool first = !g_haveData;
+   g_haveData = true;
+   if(!InpHideAllDashboards && InpTfStatsMode != DASH_HIDDEN && (first || (long)TimeCurrent() - (long)g_tfComputed >= 60))
+      ComputeTfTable(first);
+   Log(first ? LOG_NORMAL : LOG_DETAIL, StringFormat("คำนวณกราฟ %s: %d แท่ง (%s ถึง %s) สัญญาณ %d ครั้ง ใช้เวลา %.0f ms",
+                                                     TfName(PERIOD_CURRENT), n, TimeToString(g_vt[0]), TimeToString(g_vt[lastBar]),
+                                                     g_eng.recCount, (GetMicrosecondCount() - t0) / 1000.0));
+   return true;
+  }
+
+//+------------------------------------------------------------------+
+//| Signal on the candle that just closed (trade timeframe)          |
+//+------------------------------------------------------------------+
+// Returns false while the candles of the new bar are not available yet (retry next tick).
 bool OnNewSignalBar(const datetime barOpen)
   {
-   int bars = Bars(_Symbol, g_tf);
-   int calc = BarsCalculated(g_handle);
-   if(bars <= 2 || calc < bars)
+   datetime t[];
+   double h[], l[], c[];
+   int n = LoadCandles(g_tf, t, h, l, c);
+   if(n < MinBars() || t[n - 1] != barOpen)
      {
       if(g_waitSince == 0)
          g_waitSince = TimeCurrent();
       else
          if((long)TimeCurrent() - (long)g_waitSince > 30)
             LogOnce(LOG_NORMAL, "wait" + IntegerToString((long)barOpen),
-                    StringFormat("⚠ อินดิเคเตอร์ยังคำนวณแท่งใหม่ไม่เสร็จเกิน 30 วินาที (คำนวณแล้ว %d / มี %d แท่ง error %d)", calc, bars, GetLastError()));
+                    StringFormat("⚠ ข้อมูลแท่งใหม่ของ %s ยังไม่มาเกิน 30 วินาที (ได้ %d แท่ง error %d)", TfName(g_tf), n, GetLastError()));
       return false;
      }
    g_waitSince = 0;
-   double sig[], dir[], st[], entry[], sl[], tp1[], tp2[], tp3[];
-   datetime t[];
-   ArraySetAsSeries(dir, true);
-   if(CopyBuffer(g_handle, BUF_SIG, 1, 1, sig) != 1 || CopyBuffer(g_handle, BUF_DIR, 1, 2, dir) != 2
-      || CopyBuffer(g_handle, BUF_ST, 1, 1, st) != 1 || CopyBuffer(g_handle, BUF_ENTRY, 1, 1, entry) != 1
-      || CopyBuffer(g_handle, BUF_SL, 1, 1, sl) != 1 || CopyBuffer(g_handle, BUF_TP1, 1, 1, tp1) != 1
-      || CopyBuffer(g_handle, BUF_TP2, 1, 1, tp2) != 1 || CopyBuffer(g_handle, BUF_TP3, 1, 1, tp3) != 1
-      || CopyTime(_Symbol, g_tf, 1, 1, t) != 1)
-     {
-      LogOnce(LOG_NORMAL, "copy" + IntegerToString((long)barOpen), StringFormat("อ่านค่าจากอินดิเคเตอร์ไม่สำเร็จ error %d จะลองใหม่", GetLastError()));
+   BarEvents ev;
+   if(!RunEngine(g_teng, g_tf, t, h, l, c, n, false, ev))
       return false;
-     }
+   int s = n - 2;   // the candle that just closed
+   int dir0 = (int)g_teng.dir[s], dir1 = (int)g_teng.dir[s - 1];
+   double st0 = g_teng.st[s];
+   int signal = ev.sell ? -1 : ev.buy ? 1 : 0;
+   double entry = g_teng.entry, sl = g_teng.sl;
+   double tps[3];
+   tps[0] = g_teng.tp1;
+   tps[1] = g_teng.tp2;
+   tps[2] = g_teng.tp3;
    Log(LOG_DETAIL, StringFormat("แท่ง %s ปิด: ป้าย %s ทิศ %d→%d ST %s Entry %s SL %s TP %s/%s/%s สเปรด %s",
-                                TimeToString(t[0]), sig[0] > 0.5 ? "BUY" : sig[0] < -0.5 ? "SELL" : "-", (int)dir[1], (int)dir[0],
-                                st[0] == EMPTY_VALUE ? "-" : Fmt(st[0]), entry[0] == EMPTY_VALUE ? "-" : Fmt(entry[0]),
-                                sl[0] == EMPTY_VALUE ? "-" : Fmt(sl[0]), tp1[0] == EMPTY_VALUE ? "-" : Fmt(tp1[0]),
-                                tp2[0] == EMPTY_VALUE ? "-" : Fmt(tp2[0]), tp3[0] == EMPTY_VALUE ? "-" : Fmt(tp3[0]),
+                                TimeToString(t[s]), signal > 0 ? "BUY" : signal < 0 ? "SELL" : "-", dir1, dir0,
+                                st0 == EMPTY_VALUE ? "-" : Fmt(st0), entry == EMPTY_VALUE ? "-" : Fmt(entry),
+                                sl == EMPTY_VALUE ? "-" : Fmt(sl), tps[0] == EMPTY_VALUE ? "-" : Fmt(tps[0]),
+                                tps[1] == EMPTY_VALUE ? "-" : Fmt(tps[1]), tps[2] == EMPTY_VALUE ? "-" : Fmt(tps[2]),
                                 Fmt(SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID))));
 
-   g_lastDir = (int)dir[0];
-   TrailSupertrend(g_lastDir, st[0]);
+   g_lastDir = dir0;
+   if(InpEnableTrading)
+      TrailSupertrend(dir0, st0);
 
-   int signal = (int)MathRound(sig[0]);
-   int flip = (dir[0] < 0 && dir[1] > 0) ? 1 : (dir[0] > 0 && dir[1] < 0) ? -1 : 0;
+   int flip = (dir0 < 0 && dir1 > 0) ? 1 : (dir0 > 0 && dir1 < 0) ? -1 : 0;
    if(signal == 0 && flip == 0)
       return true;
 
    // Never act twice on the same candle (also after a terminal restart).
    string lastKey = GvPrefix() + "LAST";
-   if(GlobalVariableCheck(lastKey) && (datetime)GlobalVariableGet(lastKey) >= t[0])
+   if(GlobalVariableCheck(lastKey) && (datetime)GlobalVariableGet(lastKey) >= t[s])
      {
       Log(LOG_DETAIL, "แท่งนี้ทำไปแล้ว (เปิด EA ใหม่) ข้าม");
       return true;
      }
-   GlobalVariableSet(lastKey, (double)t[0]);
+   GlobalVariableSet(lastKey, (double)t[s]);
+
+   string sideTxt = signal > 0 ? "BUY" : "SELL";
+   if(!InpEnableTrading)
+     {
+      if(signal != 0 && entry != EMPTY_VALUE)
+         Notify(StringFormat("%s %s %s %s (ไม่ได้เปิดเทรด)\nEntry %s\nSL %s\nTP1 %s\nTP2 %s\nTP3 %s", signal > 0 ? "🟢" : "🔴", sideTxt,
+                             _Symbol, TfName(g_tf), Fmt(entry), Fmt(sl), Fmt(tps[0]), Fmt(tps[1]), Fmt(tps[2])));
+      return true;
+     }
 
    if(InpOppositeMode == OPPOSITE_ON_FLIP && flip != 0 && CountPositions(-flip) > 0)
       CloseSide(-flip, "Supertrend กลับทิศ");
    if(signal == 0)
      {
-      Notify(StringFormat("ℹ Supertrend %s กลับเป็น%s แต่ไม่มีป้าย (ตัวกรองของอินดิเคเตอร์)", _Symbol, DirText((int)dir[0])), false);
+      Notify(StringFormat("ℹ Supertrend %s กลับเป็น%s แต่ไม่มีป้าย (ตัวกรองสัญญาณ)", _Symbol, DirText(dir0)), false);
       return true;
      }
    if(InpOppositeMode == OPPOSITE_ON_SIGNAL && CountPositions(-signal) > 0)
       CloseSide(-signal, "ป้ายฝั่งตรงข้าม");
 
-   string sideTxt = signal > 0 ? "BUY" : "SELL";
    long elapsed = (long)(TimeCurrent() - barOpen);
    if(elapsed > (long)PeriodSeconds(g_tf) * InpMaxDelayPct / 100)
      {
       Notify(StringFormat("⏭ ป้าย %s %s %s ผ่านมานานแล้ว (EA เพิ่งเริ่ม) ไม่เข้า", sideTxt, _Symbol, TfName(g_tf)), false);
       return true;
      }
-   if(entry[0] == EMPTY_VALUE || sl[0] == EMPTY_VALUE || tp1[0] == EMPTY_VALUE)
+   if(entry == EMPTY_VALUE || sl == EMPTY_VALUE || tps[0] == EMPTY_VALUE)
       return true;
-   string blocked = EaFilterReasons(entry[0], sl[0]);
+   string blocked = EaFilterReasons(entry, sl);
    if(blocked != "")
      {
       Notify(StringFormat("⏸ ป้าย %s %s %s ไม่เข้า: %s", sideTxt, _Symbol, TfName(g_tf), blocked));
@@ -1092,111 +2657,13 @@ bool OnNewSignalBar(const datetime barOpen)
       Notify(StringFormat("⚠ ป้าย %s %s แต่ยังไม่ได้เปิด Algo Trading จึงไม่ได้เข้า", sideTxt, _Symbol));
       return true;
      }
-   double tps[3];
-   tps[0] = tp1[0];
-   tps[1] = tp2[0];
-   tps[2] = tp3[0];
-   OpenGroup(signal, entry[0], sl[0], tps);
+   OpenGroup(signal, entry, sl, tps);
    return true;
   }
 
 //+------------------------------------------------------------------+
 //| Panel, real results and sent levels                              |
 //+------------------------------------------------------------------+
-string g_tTxt[];
-color  g_tClr[];
-string g_tTip[];
-int    g_tCols = 1;
-int    g_stack[4];
-
-void TBegin(const int cols)
-  {
-   g_tCols = cols;
-   ArrayResize(g_tTxt, 0);
-   ArrayResize(g_tClr, 0);
-   ArrayResize(g_tTip, 0);
-  }
-
-void TCell(const string text, const color clr, const string tip = "")
-  {
-   int n = ArraySize(g_tTxt);
-   ArrayResize(g_tTxt, n + 1);
-   ArrayResize(g_tClr, n + 1);
-   ArrayResize(g_tTip, n + 1);
-   g_tTxt[n] = text;
-   g_tClr[n] = clr;
-   g_tTip[n] = tip;
-  }
-
-void TEnd(const string id, const ENUM_BASE_CORNER corner)
-  {
-   string pfx = g_objPrefix + "D" + id + "_";
-   ObjectsDeleteAll(0, pfx);
-   int n = ArraySize(g_tTxt);
-   if(n == 0)
-      return;
-   int rows = (n + g_tCols - 1) / g_tCols;
-   int fs = MathMax(6, InpDashFontSize);
-   int rowH = fs * 2 + 3;
-   double charW = fs * 0.85 + 0.5;
-   int colW[];
-   ArrayResize(colW, g_tCols);
-   ArrayInitialize(colW, 0);
-   for(int k = 0; k < n; k++)
-     {
-      int w = (int)(StringLen(g_tTxt[k]) * charW) + 12;
-      if(w > colW[k % g_tCols])
-         colW[k % g_tCols] = w;
-     }
-   int W = 8;
-   for(int c = 0; c < g_tCols; c++)
-      W += colW[c];
-   int H = rows * rowH + 6;
-   bool isRight = corner == CORNER_RIGHT_UPPER || corner == CORNER_RIGHT_LOWER;
-   bool isLower = corner == CORNER_LEFT_LOWER || corner == CORNER_RIGHT_LOWER;
-   int x0 = 10;
-   int y0 = (isLower ? 10 : 20) + g_stack[(int)corner];
-   g_stack[(int)corner] += H + 6;
-
-   color bg = Blend(ChartBg(), ChartFg(), 0.88);
-   string bgName = pfx + "bg";
-   ObjectCreate(0, bgName, OBJ_RECTANGLE_LABEL, 0, 0, 0);
-   ObjectSetInteger(0, bgName, OBJPROP_CORNER, corner);
-   ObjectSetInteger(0, bgName, OBJPROP_XDISTANCE, isRight ? x0 + W : x0);
-   ObjectSetInteger(0, bgName, OBJPROP_YDISTANCE, isLower ? y0 + H : y0);
-   ObjectSetInteger(0, bgName, OBJPROP_XSIZE, W);
-   ObjectSetInteger(0, bgName, OBJPROP_YSIZE, H);
-   ObjectSetInteger(0, bgName, OBJPROP_BGCOLOR, bg);
-   ObjectSetInteger(0, bgName, OBJPROP_BORDER_TYPE, BORDER_FLAT);
-   ObjectSetInteger(0, bgName, OBJPROP_COLOR, bg);
-   ObjectSetInteger(0, bgName, OBJPROP_SELECTABLE, false);
-   ObjectSetInteger(0, bgName, OBJPROP_HIDDEN, true);
-
-   for(int k = 0; k < n; k++)
-     {
-      if(g_tTxt[k] == "")
-         continue;
-      int r = k / g_tCols, c = k % g_tCols;
-      int colX = 6;
-      for(int j = 0; j < c; j++)
-         colX += colW[j];
-      int rowY = 3 + r * rowH;
-      string name = pfx + IntegerToString(k);
-      ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
-      ObjectSetInteger(0, name, OBJPROP_CORNER, corner);
-      ObjectSetInteger(0, name, OBJPROP_ANCHOR, ANCHOR_LEFT_UPPER);
-      ObjectSetInteger(0, name, OBJPROP_XDISTANCE, isRight ? x0 + W - colX : x0 + colX);
-      ObjectSetInteger(0, name, OBJPROP_YDISTANCE, isLower ? y0 + H - rowY : y0 + rowY);
-      ObjectSetString(0, name, OBJPROP_TEXT, g_tTxt[k]);
-      ObjectSetString(0, name, OBJPROP_FONT, "Tahoma");
-      ObjectSetInteger(0, name, OBJPROP_FONTSIZE, fs);
-      ObjectSetInteger(0, name, OBJPROP_COLOR, g_tClr[k]);
-      ObjectSetString(0, name, OBJPROP_TOOLTIP, g_tTip[k] == "" ? g_tTxt[k] : g_tTip[k]);
-      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
-      ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
-     }
-  }
-
 string LotText()
   {
    if(InpLotMode == LOT_RISK_PERCENT)
@@ -1224,7 +2691,7 @@ void DrawPanel()
   {
    if(!InpShowPanel)
      {
-      ObjectsDeleteAll(0, g_objPrefix + "Dpanel_");
+      ObjectsDeleteAll(0, g_prefix + "Dpanel_");
       return;
      }
    color fg = ChartFg();
@@ -1240,6 +2707,8 @@ void DrawPanel()
    TCell(TfName(g_tf), head);
    TCell("กราฟแสดง TF", fg, "ป้ายและสถิติบนกราฟเป็นของ TF ที่กราฟเปิดอยู่ สลับดูได้ EA ยังเทรด TF เดิม");
    TCell(TfName(PERIOD_CURRENT) + ((ENUM_TIMEFRAMES)_Period == g_tf ? " (ป้ายตรงกับที่ EA เข้า)" : " (ดูอย่างเดียว)"), fg);
+   TCell("เปิดเทรด", fg, "ปิด = EA แสดงสัญญาณและแจ้งเตือนอย่างเดียว ไม่ส่งคำสั่ง");
+   TCell(InpEnableTrading ? "ใช่" : "ไม่ (ดูอย่างเดียว)", InpEnableTrading ? up : down);
    TCell("เทรนด์", fg);
    TCell(DirText(g_lastDir), g_lastDir < 0 ? up : g_lastDir > 0 ? down : fg);
    TCell("ออเดอร์ของ EA", fg, "ไม่นับออเดอร์ที่เปิดเองด้วยมือ (แยกด้วย Magic number)");
@@ -1310,7 +2779,7 @@ void DrawResults()
   {
    if(InpResultsMode == DASH_HIDDEN)
      {
-      ObjectsDeleteAll(0, g_objPrefix + "Dres_");
+      ObjectsDeleteAll(0, g_prefix + "Dres_");
       return;
      }
    string names[4] = {"วันนี้", "สัปดาห์นี้", "เดือนนี้", "ทั้งหมด"};
@@ -1351,7 +2820,7 @@ void DrawResults()
 // Small grey text with the SL / TP prices actually sent to the broker.
 void DrawSentLevels()
   {
-   string pfx = g_objPrefix + "lv_";
+   string pfx = g_prefix + "lv_";
    ObjectsDeleteAll(0, pfx);
    if(!InpShowSentLevels)
       return;
@@ -1427,6 +2896,8 @@ void DrawSentLevels()
 void RefreshScreen()
   {
    string reasons = "";
+   if(!InpEnableTrading)
+      reasons += "ปิดเทรดไว้; ";
    if(InpUseTradeHours && !InTradeHours())
       reasons += "นอกช่วงเวลา; ";
    if(DailyLossReason() != "")
@@ -1437,6 +2908,8 @@ void RefreshScreen()
       reasons += "ช่วงข่าว; ";
    g_filterState = reasons == "" ? "ปกติ" : "หยุดเข้า: " + reasons;
    ArrayInitialize(g_stack, 0);
+   ArrayInitialize(g_cornerW, 0);
+   g_geoNow = "";
    DrawPanel();
    if(InpResultsMode != DASH_HIDDEN && (g_resultsDirty || (long)TimeCurrent() - (long)g_resultsTime >= 60))
      {
@@ -1445,6 +2918,8 @@ void RefreshScreen()
       g_resultsTime = TimeCurrent();
      }
    DrawResults();
+   DrawDashboards();
+   CheckLayout();
    DrawSentLevels();
    ChartRedraw();
   }
@@ -1477,10 +2952,14 @@ void LogSystemReport()
    Log(LOG_NORMAL, StringFormat("ระยะ SL ขั้นต่ำ %d points · freeze %d points · filling %s · สเปรดตอนนี้ %d points · โหมดเทรดของคู่ %d",
                                 (int)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL), (int)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL),
                                 FillingText(), (int)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD), (int)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_MODE)));
-   Log(LOG_NORMAL, StringFormat("EA เทรด %s · กราฟ %s · Magic %I64u · Algo Trading: เทอร์มินัล %s / EA %s · อินดิเคเตอร์: ตัวเทรด %s ตัวแสดงผล %s",
-                                TfName(g_tf), TfName(PERIOD_CURRENT), g_magic,
-                                TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) ? "เปิด" : "ปิด", MQLInfoInteger(MQL_TRADE_ALLOWED) ? "เปิด" : "ปิด",
-                                g_handle != INVALID_HANDLE ? "พร้อม" : "ไม่ได้", g_indAdded ? "อยู่บนกราฟ" : "ไม่แสดง"));
+   Log(LOG_NORMAL, StringFormat("EA เทรด %s · กราฟ %s · Magic %I64u · เปิดเทรด %s · Algo Trading: เทอร์มินัล %s / EA %s",
+                                TfName(g_tf), TfName(PERIOD_CURRENT), g_magic, InpEnableTrading ? "ใช่" : "ไม่ (ดูอย่างเดียว)",
+                                TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) ? "เปิด" : "ปิด", MQLInfoInteger(MQL_TRADE_ALLOWED) ? "เปิด" : "ปิด"));
+   Log(LOG_NORMAL, StringFormat("สัญญาณ: Factor %.2f ATR %d SL×%.2f TP %.1f/%.1f/%.1fR · ADX กรอง %s · TF ใหญ่ %s · EMA200 %s · เบรก %s · เข้าซ้ำ %s/%s/%s",
+                                InpFactor, InpAtrPeriod, InpSlAtrMult, InpTp1R, InpTp2R, InpTp3R,
+                                InpUseAdxFilter ? DoubleToString(InpAdxSignalMin, 1) : "ปิด",
+                                InpHtfFilterTf != PERIOD_CURRENT ? TfName(InpHtfFilterTf) : "ปิด", InpUseEma200Filter ? "เปิด" : "ปิด",
+                                InpBreakoutSignals ? "เปิด" : "ปิด", InpReentrySt ? "เปิด" : "ปิด", InpReentryEma ? "เปิด" : "ปิด", InpReentryEmaFast ? "เปิด" : "ปิด"));
    Log(LOG_NORMAL, StringFormat("ล็อต: %s · แบ่ง TP %.0f/%.0f/%.0f%% · ป้ายตรงข้าม: %s · กันทุน %s · SL→TP1 %s · Trailing %s%s",
                                 LotText(), InpPart1Pct, InpPart2Pct, InpPart3Pct, EnumToString(InpOppositeMode),
                                 InpBeAfterTp1 ? "เปิด" : "ปิด", InpSlToTp1AfterTp2 ? "เปิด" : "ปิด", InpTrailSupertrend ? "เปิด" : "ปิด",
@@ -1518,49 +2997,31 @@ int OnInit()
      }
    g_tf = InpTradeTf == PERIOD_CURRENT ? (ENUM_TIMEFRAMES)_Period : InpTradeTf;
    g_magic = InpMagic > 0 ? InpMagic : AutoMagic();
-   g_objPrefix = "STEA" + IntegerToString((long)g_magic) + "_";
+   g_prefix = "STEA" + IntegerToString((long)g_magic) + "_";
    g_trade.SetExpertMagicNumber(g_magic);
    g_trade.SetDeviationInPoints(InpSlippagePts);
    g_trade.SetTypeFillingBySymbol(_Symbol);
    g_netting = (ENUM_ACCOUNT_MARGIN_MODE)AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING;
-
-   bool sameTf = (ENUM_TIMEFRAMES)_Period == g_tf;
-   //--- Trade instance: draws only when it is also the one shown on this chart.
-   BuildIndicatorParams(InpShowIndicator && sameTf);
-   g_handle = IndicatorCreate(_Symbol, g_tf, IND_CUSTOM, ArraySize(g_params), g_params);
-   if(g_handle == INVALID_HANDLE)
+   if(InpHtfFilterTf != PERIOD_CURRENT && PeriodSeconds(InpHtfFilterTf) <= PeriodSeconds(g_tf))
+      Log(LOG_NORMAL, "ไม่ใช้ตัวกรอง TF ใหญ่บน TF ที่เทรด เพราะ " + TfName(InpHtfFilterTf) + " ไม่ใหญ่กว่า " + TfName(g_tf));
+   for(int k = 0; k < 5; k++)
      {
-      Log(LOG_ERRORS, StringFormat("❌ โหลดอินดิเคเตอร์ไม่ได้ (error %d) ให้ compile Indicators\\ST_TP_SL.mq5 ก่อน แล้ว compile EA ใหม่", GetLastError()));
-      return INIT_FAILED;
-     }
-   g_dispHandle = INVALID_HANDLE;
-   g_indAdded = false;
-   if(InpShowIndicator)
-     {
-      if(sameTf)
-         g_dispHandle = g_handle;
-      else
-        {
-         BuildIndicatorParams(true);
-         g_dispHandle = IndicatorCreate(_Symbol, (ENUM_TIMEFRAMES)_Period, IND_CUSTOM, ArraySize(g_params), g_params);
-         if(g_dispHandle == INVALID_HANDLE)
-            Log(LOG_ERRORS, StringFormat("❌ สร้างอินดิเคเตอร์สำหรับแสดงผลบน %s ไม่ได้ error %d (EA ยังเทรดได้ตามปกติ)", TfName(PERIOD_CURRENT), GetLastError()));
-        }
-      if(g_dispHandle != INVALID_HANDLE)
-        {
-         if(ChartIndicatorAdd(0, 0, g_dispHandle))
-           {
-            g_indAdded = true;
-            g_indName = ChartIndicatorName(0, 0, ChartIndicatorsTotal(0, 0) - 1);
-           }
-         else
-            Log(LOG_ERRORS, StringFormat("❌ ใส่อินดิเคเตอร์ลงกราฟไม่สำเร็จ error %d (EA ยังเทรดได้ตามปกติ)", GetLastError()));
-        }
+      g_tfLast[k] = 0;
+      g_tfOk[k] = false;
+      g_tfSignals[k] = 0;
+      g_tfWins[k] = 0;
+      g_tfLosses[k] = 0;
+      g_tfSumR[k] = 0.0;
      }
    g_lastBarTime = 0;
+   g_viewBar = 0;
+   g_haveData = false;
+   ObjectsDeleteAll(0, g_prefix);
    LogSystemReport();
-   Notify(StringFormat("▶ EA v%s เริ่มทำงาน %s เทรดที่ %s · กราฟแสดง %s · Magic %I64u · %s", EA_VERSION, _Symbol, TfName(g_tf),
-                       TfName(PERIOD_CURRENT), g_magic, g_netting ? "Netting" : "Hedging"), false);
+   Notify(StringFormat("▶ EA v%s เริ่มทำงาน %s เทรดที่ %s · กราฟแสดง %s · Magic %I64u · %s%s", EA_VERSION, _Symbol, TfName(g_tf),
+                       TfName(PERIOD_CURRENT), g_magic, g_netting ? "Netting" : "Hedging", InpEnableTrading ? "" : " · ไม่ได้เปิดเทรด"), false);
+   if(RecomputeView())
+      g_viewBar = iTime(_Symbol, PERIOD_CURRENT, 0);
    EventSetTimer(5);
    RefreshScreen();
    return INIT_SUCCEEDED;
@@ -1569,30 +3030,37 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    EventKillTimer();
-   if(g_indAdded && g_indName != "")
-      ChartIndicatorDelete(0, 0, g_indName);
-   if(g_dispHandle != INVALID_HANDLE && g_dispHandle != g_handle)
-      IndicatorRelease(g_dispHandle);
-   if(g_handle != INVALID_HANDLE)
-      IndicatorRelease(g_handle);
-   ObjectsDeleteAll(0, g_objPrefix);
+   ObjectsDeleteAll(0, g_prefix);
    Comment("");
+   ChartRedraw();
   }
 
 void OnTick()
   {
-   ManagePositions();
+   if(InpEnableTrading)
+      ManagePositions();
+   bool refresh = false;
+   datetime viewBar = iTime(_Symbol, PERIOD_CURRENT, 0);
+   if(viewBar != 0 && viewBar != g_viewBar && RecomputeView())
+     {
+      g_viewBar = viewBar;
+      refresh = true;
+     }
    datetime barOpen = iTime(_Symbol, g_tf, 0);
    if(barOpen != 0 && barOpen != g_lastBarTime && OnNewSignalBar(barOpen))
      {
       g_lastBarTime = barOpen;
       SweepGlobals();
-      RefreshScreen();
+      refresh = true;
      }
+   if(refresh)
+      RefreshScreen();
   }
 
 void OnTimer()
   {
+   if(g_haveData && !InpHideAllDashboards && InpTfStatsMode != DASH_HIDDEN && (long)TimeCurrent() - (long)g_tfComputed >= 60)
+      ComputeTfTable(false);
    RefreshScreen();
   }
 
@@ -1629,3 +3097,4 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
                        profit, AccountInfoString(ACCOUNT_CURRENCY)));
   }
 //+------------------------------------------------------------------+
+

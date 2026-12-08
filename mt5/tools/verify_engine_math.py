@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the indicator's incremental math against the bot's batch math.
 
-run() below mirrors CEngine.Step() of mt5/Indicators/ST_TP_SL.mq5 line by line
+run() below mirrors CEngine.Step() of mt5/Experts/ST_TP_SL_EA.mq5 line by line
 (ATR, Supertrend and ADX computed one candle at a time with SMA seeding).
 It is compared with the functions of bot/deriv_signal_bot.py, which follow
 TradingView ta.atr / ta.supertrend / ta.dmi, on random price data.
